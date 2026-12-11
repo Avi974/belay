@@ -4,112 +4,74 @@ package manifest
 import (
 	"fmt"
 	"os"
-	"sort"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
 
-// Manifest is the parsed belay.toml.
-type Manifest struct {
-	// Skip lists basename globs applied while expanding every [files] source.
-	Skip     []string           `toml:"skip"`
-	Groups   map[string]Group   `toml:"groups"`
-	Profiles map[string]Profile `toml:"profiles"`
-}
+// DefaultPersonal is the personal package directory used when belay.toml does
+// not name one.
+const DefaultPersonal = "personal"
 
-// Group is a named set of links and file trees.
-type Group struct {
-	// Link maps a target path to a repo-relative source; the target becomes one symlink.
-	Link map[string]string `toml:"link"`
-	// Files maps a target directory to a repo-relative source directory; every file
-	// below the source gets its own symlink at the mirrored path.
-	Files map[string]string `toml:"files"`
-	// Skip extends the global skip list for this group.
+// Config is the optional belay.toml.
+type Config struct {
+	// Personal is the repo-relative directory holding personal packages.
+	Personal string `toml:"personal"`
+	// Shared lists packages (all their directories become real) or "~/path"
+	// target directories (that directory becomes real).
+	Shared []string `toml:"shared"`
+	// Skip adds basename globs to the built-in junk list.
 	Skip []string `toml:"skip"`
 }
 
-// Profile adds groups on top of the default set.
-type Profile struct {
-	Groups map[string]Group `toml:"groups"`
-}
+// Default returns the configuration used when there is no belay.toml.
+func Default() *Config { return &Config{Personal: DefaultPersonal} }
 
-// Load reads and validates a manifest file.
-func Load(path string) (*Manifest, error) {
+// Load reads a config file. A missing file is not an error: it yields the
+// defaults.
+func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return Default(), nil
+		}
 		return nil, err
 	}
 	return Parse(string(data))
 }
 
-// Parse decodes and validates manifest text.
-func Parse(text string) (*Manifest, error) {
-	m := &Manifest{}
-	if _, err := toml.Decode(text, m); err != nil {
-		return nil, fmt.Errorf("parse manifest: %w", err)
+// Parse decodes and validates config text.
+func Parse(text string) (*Config, error) {
+	c := &Config{}
+	md, err := toml.Decode(text, c)
+	if err != nil {
+		return nil, fmt.Errorf("parse belay.toml: %w", err)
 	}
-	if err := m.Validate(); err != nil {
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		keys := make([]string, len(undecoded))
+		for i, k := range undecoded {
+			keys[i] = k.String()
+		}
+		return nil, fmt.Errorf("belay.toml: unknown key %s", strings.Join(keys, ", "))
+	}
+	if c.Personal == "" {
+		c.Personal = DefaultPersonal
+	}
+	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	return m, nil
+	return c, nil
 }
 
 // Validate checks the structural rules that do not depend on the filesystem.
-func (m *Manifest) Validate() error {
-	for name, g := range m.Groups {
-		if name == "" {
-			return fmt.Errorf("manifest: empty group name")
-		}
-		if err := g.validate(); err != nil {
-			return fmt.Errorf("manifest: group %q: %w", name, err)
-		}
+func (c *Config) Validate() error {
+	if strings.HasPrefix(c.Personal, "/") || strings.Contains(c.Personal, "..") {
+		return fmt.Errorf("belay.toml: personal must be a repo-relative directory, got %q", c.Personal)
 	}
-	for name, p := range m.Profiles {
-		if name == "" {
-			return fmt.Errorf("manifest: empty profile name")
-		}
-		for gname, g := range p.Groups {
-			if gname == "" {
-				return fmt.Errorf("manifest: profile %q: empty group name", name)
-			}
-			if err := g.validate(); err != nil {
-				return fmt.Errorf("manifest: profile %q group %q: %w", name, gname, err)
-			}
+	for _, s := range c.Shared {
+		if s == "" {
+			return fmt.Errorf("belay.toml: empty shared entry")
 		}
 	}
 	return nil
-}
-
-func (g Group) validate() error {
-	for target, source := range g.Link {
-		if target == "" || source == "" {
-			return fmt.Errorf("link entry with empty target or source")
-		}
-	}
-	for target, source := range g.Files {
-		if target == "" || source == "" {
-			return fmt.Errorf("files entry with empty target or source")
-		}
-	}
-	return nil
-}
-
-// GroupNames returns the sorted group names defined at the top level.
-func (m *Manifest) GroupNames() []string {
-	names := make([]string, 0, len(m.Groups))
-	for name := range m.Groups {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// ProfileNames returns the sorted profile names.
-func (m *Manifest) ProfileNames() []string {
-	names := make([]string, 0, len(m.Profiles))
-	for name := range m.Profiles {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

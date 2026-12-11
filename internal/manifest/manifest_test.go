@@ -1,6 +1,7 @@
 package manifest_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/sfrieds3/belay/internal/manifest"
@@ -8,40 +9,54 @@ import (
 
 func TestParse(t *testing.T) {
 	m, err := manifest.Parse(`
-skip = ["README*", "tests", ".DS_Store"]
-
-[groups.nvim]
-link = { "~/.config/nvim" = "nvim/dot-config/nvim" }
-
-[groups.pi]
-files = { "~/.pi/agent" = "pi-agent/dot-pi/agent" }
-link  = { "~/.pi/agent/skills" = "pi-skills/dot-pi/agent/skills" }
-skip  = ["private"]
-
-[profiles.personal.groups.pi-personal]
-files = { "~/.pi/agent" = "pi-agent-personal/dot-pi/agent" }
+personal = "work"
+shared = ["ssh", "~/.local/bin"]
+skip = ["*.swp"]
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Skip) != 3 {
+	if m.Personal != "work" {
+		t.Fatalf("personal = %q", m.Personal)
+	}
+	if len(m.Shared) != 2 || m.Shared[0] != "ssh" {
+		t.Fatalf("shared = %v", m.Shared)
+	}
+	if len(m.Skip) != 1 || m.Skip[0] != "*.swp" {
 		t.Fatalf("skip = %v", m.Skip)
 	}
-	if got := m.Groups["pi"].Files["~/.pi/agent"]; got != "pi-agent/dot-pi/agent" {
-		t.Fatalf("pi files = %q", got)
+}
+
+func TestDefaults(t *testing.T) {
+	m, err := manifest.Parse("")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := m.Groups["pi"].Skip; len(got) != 1 || got[0] != "private" {
-		t.Fatalf("pi skip = %v", got)
+	if m.Personal != manifest.DefaultPersonal {
+		t.Fatalf("personal = %q", m.Personal)
 	}
-	if got := m.Profiles["personal"].Groups["pi-personal"].Files["~/.pi/agent"]; got != "pi-agent-personal/dot-pi/agent" {
-		t.Fatalf("profile files = %q", got)
+	if len(m.Shared) != 0 || len(m.Skip) != 0 {
+		t.Fatalf("unexpected defaults: %v %v", m.Shared, m.Skip)
+	}
+
+	// A missing file loads the defaults too.
+	m, err = manifest.Load(filepath.Join(t.TempDir(), "belay.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Personal != manifest.DefaultPersonal {
+		t.Fatalf("personal = %q", m.Personal)
 	}
 }
 
 func TestParseErrors(t *testing.T) {
 	for _, text := range []string{
 		`skip = [`,
-		"[groups.a]\nlink = { '' = 'x' }",
+		`groups = []`,
+		`[groups.nvim]
+link = { "~/.config/nvim" = "nvim" }`,
+		`personal = "../outside"`,
+		`shared = [""]`,
 	} {
 		if _, err := manifest.Parse(text); err == nil {
 			t.Fatalf("expected error for %q", text)

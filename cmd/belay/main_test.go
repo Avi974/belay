@@ -12,22 +12,24 @@ func setupCLI(t *testing.T) (repo, home string) {
 	t.Helper()
 	root := t.TempDir()
 	repo, home = filepath.Join(root, "repo"), filepath.Join(root, "home")
-	for _, d := range []string{repo, home} {
+	for _, d := range []string{
+		filepath.Join(repo, "nvim", "dot-config", "nvim"),
+		filepath.Join(repo, "git", "dot-config", "git"),
+		filepath.Join(repo, "personal", "mine", "dot-config", "mine"),
+		home,
+	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(repo, "nvim"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "nvim", "init.lua"), []byte("vim"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "belay.toml"), []byte(`
-[groups.nvim]
-link = { "~/.config/nvim" = "nvim" }
-`), 0o644); err != nil {
-		t.Fatal(err)
+	for path, content := range map[string]string{
+		filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"):      "vim",
+		filepath.Join(repo, "git", "dot-config", "git", "config"):          "git",
+		filepath.Join(repo, "personal", "mine", "dot-config", "mine", "x"): "mine",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return repo, home
 }
@@ -47,10 +49,10 @@ func TestExitCodes(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("--check before apply = %d, want 1 (out=%q)", code, out)
 	}
-	if !strings.Contains(out, "+ ~/.config/nvim") {
+	if !strings.Contains(out, "+ ~/.config") {
 		t.Fatalf("--check output missing action: %q", out)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".config/nvim")); err == nil {
+	if _, err := os.Lstat(filepath.Join(home, ".config")); err == nil {
 		t.Fatal("--check modified the filesystem")
 	}
 
@@ -105,15 +107,19 @@ func TestFlags(t *testing.T) {
 		t.Fatalf("quiet check = %d %q", code, out)
 	}
 
-	// Unknown manifest location is an error.
-	code, _, stderr := exec(t, "-c", filepath.Join(t.TempDir(), "nope.toml"))
-	if code != 2 || !strings.Contains(stderr, "belay:") {
-		t.Fatalf("missing manifest = %d %q", code, stderr)
+	// Personal packages only deploy with -P or by name.
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "-P")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") {
+		t.Fatalf("-P check = %d %q", code, out)
+	}
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "mine")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || strings.Contains(out, "+ ~/.config/nvim") {
+		t.Fatalf("positional check = %d %q", code, out)
 	}
 
-	// Unknown group is an error.
-	code, _, _ = exec(t, "-C", repo, "--home", home, "--only", "nope")
-	if code != 2 {
-		t.Fatalf("unknown --only = %d, want 2", code)
+	// Unknown package is an error.
+	code, _, stderr := exec(t, "-C", repo, "--home", home, "nope")
+	if code != 2 || !strings.Contains(stderr, "unknown package") {
+		t.Fatalf("unknown package = %d %q", code, stderr)
 	}
 }

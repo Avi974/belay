@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sfrieds3/belay/internal/apply"
@@ -35,17 +34,38 @@ func write(t *testing.T, path, content string) {
 	}
 }
 
+func mkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(filepath.Dir(link), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rel, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func build(t *testing.T, repo, home, text string, opts ...func(*plan.Options)) *plan.Plan {
 	t.Helper()
-	m, err := manifest.Parse(text)
+	cfg, err := manifest.Parse(text)
 	if err != nil {
-		t.Fatalf("parse manifest: %v", err)
+		t.Fatalf("parse config: %v", err)
 	}
 	o := plan.Options{RepoRoot: repo, Home: home}
 	for _, f := range opts {
 		f(&o)
 	}
-	p, err := plan.Build(m, o)
+	p, err := plan.Build(cfg, o)
 	if err != nil {
 		t.Fatalf("build plan: %v", err)
 	}
@@ -78,509 +98,362 @@ func readlink(t *testing.T, path string) string {
 	return dest
 }
 
-func TestFreshDeployAndIdempotent(t *testing.T) {
-	repo, home := setup(t)
-	write(t, filepath.Join(repo, "nvim", "init.lua"), "vim")
-	write(t, filepath.Join(repo, "agent", "a.md"), "a")
-	write(t, filepath.Join(repo, "agent", "sub", "b.md"), "b")
-	text := `
-[groups.nvim]
-link = { "~/.config/nvim" = "nvim" }
+func resolved(t *testing.T, path string) string {
+	t.Helper()
+	dest, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", path, err)
+	}
+	return dest
+}
 
-[groups.pi]
-files = { "~/.pi/agent" = "agent" }
-`
-	p := build(t, repo, home, text)
-	want := []string{
-		"create ~/.pi/agent",
-		"create ~/.pi/agent/sub",
-		"create ~/.config/nvim",
-		"create ~/.pi/agent/a.md",
-		"create ~/.pi/agent/sub/b.md",
-	}
-	if got := names(p, home); !slices.Equal(got, want) {
-		t.Fatalf("actions = %v, want %v", got, want)
-	}
-	run(t, p, repo)
-
-	// Every link is relative and resolves to the source.
-	dest := readlink(t, filepath.Join(home, ".config/nvim"))
-	if filepath.IsAbs(dest) {
-		t.Fatalf("link is absolute: %s", dest)
-	}
-	if got := filepath.Join(home, ".config", dest); got != filepath.Join(repo, "nvim") {
-		t.Fatalf("nvim resolves to %s", got)
-	}
-
-	// Second run is a no-op.
-	p2 := build(t, repo, home, text)
-	if p2.HasChanges() || p2.HasConflicts() {
-		t.Fatalf("second run not clean: %v", names(p2, home))
+func want(t *testing.T, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("actions:\n got %v\nwant %v", got, want)
 	}
 }
 
-func TestConflictsNeverTouched(t *testing.T) {
-	cases := []struct {
-		name  string
-		setup func(t *testing.T, repo, home, target string)
-		want  string
+func TestFolding(t *testing.T) {
+	tests := []struct {
+		name     string
+		files    []string // repo-relative
+		dirs     []string
+		cfg      string
+		personal bool
+		want     []string
 	}{
 		{
-			name: "real file",
-			setup: func(t *testing.T, _, _, target string) {
-				write(t, target, "precious")
-			},
-			want: "conflict ~/.config/x",
+			name:  "single package links whole",
+			files: []string{"nvim/dot-config/nvim/init.lua"},
+			want:  []string{"create ~/.config"},
 		},
 		{
-			name: "real directory",
-			setup: func(t *testing.T, _, _, target string) {
-				if err := os.MkdirAll(filepath.Join(target, "child"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			want: "conflict ~/.config/x",
+			name:  "two packages fold the shared parent",
+			files: []string{"nvim/dot-config/nvim/init.lua", "git/dot-config/git/config"},
+			want:  []string{"create ~/.config", "create ~/.config/git", "create ~/.config/nvim"},
 		},
 		{
-			name: "foreign symlink",
-			setup: func(t *testing.T, _, home, target string) {
-				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(filepath.Join(home, "elsewhere"), target); err != nil {
-					t.Fatal(err)
-				}
+			name:  "ancestor of a real dir is real",
+			files: []string{"a/dot-config/deep/a/f", "b/dot-config/deep/b/g"},
+			want: []string{
+				"create ~/.config", "create ~/.config/deep",
+				"create ~/.config/deep/a", "create ~/.config/deep/b",
 			},
-			want: "conflict ~/.config/x",
+		},
+		{
+			name:  "marker file makes a directory real",
+			files: []string{"ssh/dot-ssh/.belay-shared", "ssh/dot-ssh/id_rsa"},
+			want:  []string{"create ~/.ssh", "create ~/.ssh/id_rsa"},
+		},
+		{
+			name:  "config shared by package",
+			files: []string{"cfg/dot-config/a/x", "cfg/dot-config/b/y"},
+			cfg:   `shared = ["cfg"]`,
+			want: []string{
+				"create ~/.config", "create ~/.config/a", "create ~/.config/b",
+				"create ~/.config/a/x", "create ~/.config/b/y",
+			},
+		},
+		{
+			name:  "config shared by home path",
+			files: []string{"tool/dot-local/bin/tool"},
+			cfg:   `shared = ["~/.local/bin"]`,
+			want: []string{
+				"create ~/.local", "create ~/.local/bin", "create ~/.local/bin/tool",
+			},
+		},
+		{
+			name:  "personal package participates in folding when unselected",
+			files: []string{"a/dot-config/a/x", "personal/mine/dot-config/mine/y"},
+			want:  []string{"create ~/.config", "create ~/.config/a"},
+		},
+		{
+			name:     "personal package deploys with -P",
+			files:    []string{"a/dot-config/a/x", "personal/mine/dot-config/mine/y"},
+			personal: true,
+			want:     []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"},
+		},
+		{
+			name:  "dot rename at depth forces real directories",
+			files: []string{"nvim/dot-config/nvim/dot-lua/x.lua"},
+			want: []string{
+				"create ~/.config", "create ~/.config/nvim", "create ~/.config/nvim/.lua",
+			},
+		},
+		{
+			name:  "junk forces real directories",
+			files: []string{"nvim/dot-config/nvim/.DS_Store", "nvim/dot-config/nvim/init.lua"},
+			want: []string{
+				"create ~/.config", "create ~/.config/nvim", "create ~/.config/nvim/init.lua",
+			},
+		},
+		{
+			name:  "non-dot names keep their name",
+			files: []string{"nvim/dot-config/nvim/lua/x.lua"},
+			want:  []string{"create ~/.config"},
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			repo, home := setup(t)
-			write(t, filepath.Join(repo, "x", "f"), "x")
-			target := filepath.Join(home, ".config/x")
-			tc.setup(t, repo, home, target)
-			p := build(t, repo, home, `
-[groups.g]
-link = { "~/.config/x" = "x" }
-`)
-			if !p.HasConflicts() {
-				t.Fatalf("want conflict, got %v", names(p, home))
+			for _, f := range tt.files {
+				write(t, filepath.Join(repo, f), "x")
 			}
-			if got := names(p, home); !slices.Equal(got, []string{tc.want}) {
-				t.Fatalf("actions = %v, want [%s]", got, tc.want)
+			for _, d := range tt.dirs {
+				mkdir(t, filepath.Join(repo, d))
 			}
-			run(t, p, repo)
+			var opts []func(*plan.Options)
+			if tt.personal {
+				opts = append(opts, func(o *plan.Options) { o.Personal = true })
+			}
+			p := build(t, repo, home, tt.cfg, opts...)
+			want(t, names(p, home), tt.want)
+		})
+	}
+}
 
-			// Target is untouched.
-			info, err := os.Lstat(target)
-			if err != nil {
-				t.Fatal(err)
+func TestDiscoveryIgnoresNonPackages(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "README.md"), "readme")
+	write(t, filepath.Join(repo, ".gitignore"), "bin/")
+	write(t, filepath.Join(repo, "tests", "x_test.go"), "test")
+	write(t, filepath.Join(repo, "notes", "todo.md"), "notes") // no dot- entry
+	write(t, filepath.Join(repo, ".hidden", "dot-config", "x"), "hidden")
+	write(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"), "vim")
+	p := build(t, repo, home, "")
+	want(t, names(p, home), []string{"create ~/.config"})
+}
+
+func TestPersonalDirConfigurable(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
+	write(t, filepath.Join(repo, "work", "mine", "dot-config", "mine", "y"), "y")
+	p := build(t, repo, home, `personal = "work"`, func(o *plan.Options) { o.Personal = true })
+	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"})
+}
+
+func TestPositionalSelection(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
+	write(t, filepath.Join(repo, "b", "dot-config", "b", "y"), "y")
+	p := build(t, repo, home, "", func(o *plan.Options) { o.Packages = []string{"a"} })
+	// b still counts for folding, but only a is deployed.
+	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a"})
+
+	// A personal name selects just that package.
+	write(t, filepath.Join(repo, "personal", "mine", "dot-config", "mine", "z"), "z")
+	p = build(t, repo, home, "", func(o *plan.Options) { o.Packages = []string{"mine"} })
+	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/mine"})
+}
+
+func TestUnknownPackage(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
+	cfg, err := manifest.Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home, Packages: []string{"nope"}})
+	if err == nil {
+		t.Fatal("expected an error for an unknown package")
+	}
+}
+
+func TestConfigErrors(t *testing.T) {
+	tests := []struct{ name, cfg string }{
+		{"unknown key", "groups = []"},
+		{"unmatched shared package", `shared = ["nope"]`},
+		{"unmatched shared path", `shared = ["~/.nope"]`},
+		{"bare shared path", `shared = [".nope"]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, home := setup(t)
+			write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
+			cfg, err := manifest.Parse(tt.cfg)
+			if err == nil {
+				_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
 			}
-			if tc.name == "foreign symlink" {
-				if info.Mode()&os.ModeSymlink == 0 {
-					t.Fatal("foreign symlink replaced")
-				}
-				if got := readlink(t, target); got != filepath.Join(home, "elsewhere") {
-					t.Fatalf("foreign symlink changed to %s", got)
-				}
-			} else if info.Mode()&os.ModeSymlink != 0 {
-				t.Fatal("conflicting target replaced by a symlink")
+			if err == nil {
+				t.Fatal("expected an error")
 			}
 		})
 	}
 }
 
-func TestRelinkOurStaleLink(t *testing.T) {
+func TestJunkSkipped(t *testing.T) {
 	repo, home := setup(t)
-	write(t, filepath.Join(repo, "new", "f"), "new")
-	write(t, filepath.Join(repo, "old", "f"), "old")
-	target := filepath.Join(home, ".config/x")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(repo, "old"), target); err != nil {
-		t.Fatal(err)
-	}
-	p := build(t, repo, home, `
-[groups.g]
-link = { "~/.config/x" = "new" }
-`)
-	if got := names(p, home); !slices.Equal(got, []string{"relink ~/.config/x"}) {
-		t.Fatalf("actions = %v", got)
-	}
+	dir := filepath.Join(repo, "nvim", "dot-config", "nvim")
+	write(t, filepath.Join(dir, "init.lua"), "vim")
+	write(t, filepath.Join(dir, ".DS_Store"), "junk")
+	write(t, filepath.Join(dir, "__pycache__", "x.pyc"), "junk")
+	write(t, filepath.Join(dir, "x.pyc"), "junk")
+	write(t, filepath.Join(dir, ".belay-shared"), "")
+	write(t, filepath.Join(dir, "swap.swp"), "junk")
+	p := build(t, repo, home, `skip = ["*.swp"]`)
+	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/nvim", "create ~/.config/nvim/init.lua"})
+}
+
+func TestApplyIdempotent(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"), "vim")
+	write(t, filepath.Join(repo, "git", "dot-config", "git", "config"), "git")
+	p := build(t, repo, home, "")
 	run(t, p, repo)
-	if got := filepath.Join(home, ".config", readlink(t, target)); got != filepath.Join(repo, "new") {
-		t.Fatalf("link resolves to %s", got)
+	p = build(t, repo, home, "")
+	if p.HasChanges() || p.HasConflicts() {
+		t.Fatalf("second run is not a no-op: %v", names(p, home))
+	}
+	if got, want := resolved(t, filepath.Join(home, ".config", "nvim")), resolved(t, filepath.Join(repo, "nvim", "dot-config", "nvim")); got != want {
+		t.Fatalf("nvim resolves to %s, want %s", got, want)
+	}
+	if got, want := resolved(t, filepath.Join(home, ".config", "git")), resolved(t, filepath.Join(repo, "git", "dot-config", "git")); got != want {
+		t.Fatalf("git resolves to %s, want %s", got, want)
 	}
 }
 
-func TestMigrateFoldedDirectory(t *testing.T) {
+func TestMigrationFoldedToReal(t *testing.T) {
 	repo, home := setup(t)
-	write(t, filepath.Join(repo, "agent", "a.md"), "a")
-	write(t, filepath.Join(repo, "agent", "sub", "b.md"), "b")
-	target := filepath.Join(home, ".pi/agent")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatal(err)
+	write(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"), "vim")
+	write(t, filepath.Join(repo, "git", "dot-config", "git", "config"), "git")
+	// Old layout: ~/.config was one link to the nvim package.
+	mkdir(t, home)
+	symlink(t, filepath.Join(repo, "nvim", "dot-config"), filepath.Join(home, ".config"))
+
+	p := build(t, repo, home, "")
+	if !slices.Contains(names(p, home), "migrate ~/.config") {
+		t.Fatalf("expected a migration, got %v", names(p, home))
 	}
-	// Old Stow folding: the whole target is one symlink into the repo.
-	if err := os.Symlink(filepath.Join(repo, "agent"), target); err != nil {
-		t.Fatal(err)
+	run(t, p, repo)
+	info, err := os.Lstat(filepath.Join(home, ".config"))
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("~/.config is not a real dir: %v %v", info, err)
 	}
-	p := build(t, repo, home, `
-[groups.pi]
-files = { "~/.pi/agent" = "agent" }
-`)
-	want := []string{
-		"migrate ~/.pi/agent",
-		"create ~/.pi/agent/sub",
-		"create ~/.pi/agent/a.md",
-		"create ~/.pi/agent/sub/b.md",
+	if got, want := resolved(t, filepath.Join(home, ".config", "nvim")), resolved(t, filepath.Join(repo, "nvim", "dot-config", "nvim")); got != want {
+		t.Fatalf("nvim resolves to %s, want %s", got, want)
 	}
-	if got := names(p, home); !slices.Equal(got, want) {
-		t.Fatalf("actions = %v, want %v", got, want)
+}
+
+func TestMigrationRealToLink(t *testing.T) {
+	repo, home := setup(t)
+	source := filepath.Join(repo, "nvim", "dot-config", "nvim")
+	write(t, filepath.Join(source, "init.lua"), "vim")
+	write(t, filepath.Join(source, "lua", "a.lua"), "lua")
+	write(t, filepath.Join(repo, "git", "dot-config", "git", "config"), "git")
+	target := filepath.Join(home, ".config", "nvim")
+	symlink(t, filepath.Join(source, "init.lua"), filepath.Join(target, "init.lua"))
+	mkdir(t, filepath.Join(target, "empty"))
+	symlink(t, filepath.Join(source, "lua", "a.lua"), filepath.Join(target, "lua", "a.lua"))
+
+	p := build(t, repo, home, "")
+	if !slices.Contains(names(p, home), "replace ~/.config/nvim") {
+		t.Fatalf("expected a replacement, got %v", names(p, home))
 	}
 	run(t, p, repo)
 	info, err := os.Lstat(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.IsDir() {
-		t.Fatal("migration did not create a real directory")
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("~/.config/nvim is not a link: %v %v", info, err)
 	}
 }
 
-func TestLinkCarvedOutOfFilesTree(t *testing.T) {
+func TestMigrationRealToLinkConflict(t *testing.T) {
 	repo, home := setup(t)
-	write(t, filepath.Join(repo, "agent", "a.md"), "a")
-	write(t, filepath.Join(repo, "agent", "skills", "old.md"), "old")
-	write(t, filepath.Join(repo, "skills", "s.md"), "s")
-	p := build(t, repo, home, `
-[groups.pi]
-files = { "~/.pi/agent" = "agent" }
-link  = { "~/.pi/agent/skills" = "skills" }
-`)
-	want := []string{
-		"create ~/.pi/agent",
-		"create ~/.pi/agent/a.md",
-		"create ~/.pi/agent/skills",
-	}
-	if got := names(p, home); !slices.Equal(got, want) {
-		t.Fatalf("actions = %v, want %v", got, want)
+	source := filepath.Join(repo, "nvim", "dot-config", "nvim")
+	write(t, filepath.Join(source, "init.lua"), "vim")
+	write(t, filepath.Join(repo, "git", "dot-config", "git", "config"), "git")
+	target := filepath.Join(home, ".config", "nvim")
+	symlink(t, filepath.Join(source, "init.lua"), filepath.Join(target, "init.lua"))
+	write(t, filepath.Join(target, "keep.txt"), "keep")
+
+	p := build(t, repo, home, "")
+	if !slices.Contains(names(p, home), "conflict ~/.config/nvim") {
+		t.Fatalf("expected a conflict, got %v", names(p, home))
 	}
 	run(t, p, repo)
-	// The carve-out is a link to the dedicated skills source, not the agent copy.
-	if got := filepath.Join(home, ".pi/agent", readlink(t, filepath.Join(home, ".pi/agent/skills"))); got != filepath.Join(repo, "skills") {
-		t.Fatalf("skills resolves to %s", got)
+	if data, err := os.ReadFile(filepath.Join(target, "keep.txt")); err != nil || string(data) != "keep" {
+		t.Fatalf("conflicting file changed: %q %v", data, err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".pi/agent/skills/old.md")); err == nil {
-		t.Fatal("files tree leaked into the carved-out link target")
+	if _, err := os.Lstat(filepath.Join(target, "init.lua")); err != nil {
+		t.Fatalf("conflicting link removed: %v", err)
 	}
 }
 
-func TestSkipPatterns(t *testing.T) {
+func TestConflictUntouched(t *testing.T) {
 	repo, home := setup(t)
-	for _, f := range []string{"keep.txt", "README.md", "tests/test_x.py", ".DS_Store", "__pycache__/x.pyc", "sub/README.md", "sub/kept.md"} {
-		write(t, filepath.Join(repo, "src", f), f)
-	}
-	write(t, filepath.Join(repo, "src", "private", "secret"), "secret")
-	text := `
-skip = ["README*", "tests", ".DS_Store", "__pycache__", "*.pyc"]
+	write(t, filepath.Join(repo, "git", "dot-gitconfig"), "repo")
+	target := filepath.Join(home, ".gitconfig")
+	write(t, target, "keep")
 
-[groups.g]
-files = { "~/dst" = "src" }
-skip = ["private"]
-`
-	p := build(t, repo, home, text)
-	want := []string{
-		"create ~/dst",
-		"create ~/dst/sub",
-		"create ~/dst/keep.txt",
-		"create ~/dst/sub/kept.md",
+	p := build(t, repo, home, "")
+	if !p.HasConflicts() {
+		t.Fatalf("expected a conflict, got %v", names(p, home))
 	}
-	if got := names(p, home); !slices.Equal(got, want) {
-		t.Fatalf("actions = %v, want %v", got, want)
+	run(t, p, repo)
+	if data, err := os.ReadFile(target); err != nil || string(data) != "keep" {
+		t.Fatalf("conflicting file changed: %q %v", data, err)
 	}
 }
 
 func TestPrune(t *testing.T) {
 	repo, home := setup(t)
-	write(t, filepath.Join(repo, "cfg", "a.txt"), "a")
-	write(t, filepath.Join(repo, "old"), "old")
-	target := filepath.Join(home, "cfg")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mk := func(name, dest string) {
-		t.Helper()
-		if err := os.Symlink(dest, filepath.Join(target, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mk("a.txt", filepath.Join(repo, "cfg/a.txt")) // planned: keep
-	mk("stale", filepath.Join(repo, "old"))       // ours, unplanned: prune
-	mk("dangling", filepath.Join(repo, "gone"))   // ours, dangling: prune
-	mk("foreign", filepath.Join(home, "other"))   // foreign: keep
-	write(t, filepath.Join(target, "real.txt"), "real")
-
-	// A stale link next to a link target is pruned too (non-recursive).
-	if err := os.Symlink(filepath.Join(repo, "old"), filepath.Join(home, "oldrc")); err != nil {
-		t.Fatal(err)
-	}
-	p := build(t, repo, home, `
-[groups.g]
-files = { "~/cfg" = "cfg" }
-link  = { "~/shellrc" = "cfg/a.txt" }
-`)
+	write(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"), "vim")
+	write(t, filepath.Join(repo, "git", "dot-config", "git", "config"), "git")
+	p := build(t, repo, home, `shared = ["nvim"]`)
 	run(t, p, repo)
-	for _, keep := range []string{"a.txt", "foreign", "real.txt"} {
-		if _, err := os.Lstat(filepath.Join(target, keep)); err != nil {
-			t.Errorf("%s was removed: %v", keep, err)
-		}
+
+	// A dangling link: its source is gone.
+	dangling := filepath.Join(home, ".config", "nvim", "gone.lua")
+	symlink(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "gone.lua"), dangling)
+	// A link into a non-package repo path at home level.
+	symlink(t, filepath.Join(repo, "justfile"), filepath.Join(home, "justfile"))
+	// Foreign links are never touched.
+	foreignTarget := filepath.Join(t.TempDir(), "foreign")
+	write(t, foreignTarget, "x")
+	symlink(t, foreignTarget, filepath.Join(home, "foreign"))
+
+	p = build(t, repo, home, `shared = ["nvim"]`)
+	got := names(p, home)
+	if !slices.Contains(got, "prune ~/.config/nvim/gone.lua") {
+		t.Fatalf("dangling link not pruned: %v", got)
 	}
-	for _, gone := range []string{"stale", "dangling"} {
-		if _, err := os.Lstat(filepath.Join(target, gone)); err == nil {
-			t.Errorf("%s was not pruned", gone)
-		}
+	if !slices.Contains(got, "prune ~/justfile") {
+		t.Fatalf("non-package repo link not pruned: %v", got)
 	}
-	if _, err := os.Lstat(filepath.Join(home, "oldrc")); err == nil {
-		t.Error("oldrc was not pruned")
+	if slices.Contains(got, "prune ~/foreign") {
+		t.Fatalf("foreign link pruned: %v", got)
+	}
+	run(t, p, repo)
+	if _, err := os.Lstat(filepath.Join(home, "foreign")); err != nil {
+		t.Fatalf("foreign link removed: %v", err)
+	}
+}
+
+func TestPrunePreservesOtherPackagesWhenSubset(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"), "vim")
+	write(t, filepath.Join(repo, "git", "dot-config", "git", "config"), "git")
+	p := build(t, repo, home, "")
+	run(t, p, repo)
+
+	p = build(t, repo, home, "", func(o *plan.Options) { o.Packages = []string{"nvim"} })
+	if slices.Contains(names(p, home), "prune ~/.config/git") {
+		t.Fatalf("other package's link pruned: %v", names(p, home))
+	}
+	run(t, p, repo)
+	if _, err := os.Lstat(filepath.Join(home, ".config", "git")); err != nil {
+		t.Fatalf("git link removed: %v", err)
 	}
 }
 
 func TestNoPrune(t *testing.T) {
 	repo, home := setup(t)
-	write(t, filepath.Join(repo, "cfg", "a.txt"), "a")
-	target := filepath.Join(home, "cfg")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		t.Fatal(err)
+	write(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"), "vim")
+	p := build(t, repo, home, `shared = ["nvim"]`)
+	run(t, p, repo)
+	symlink(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "gone.lua"), filepath.Join(home, ".config", "nvim", "gone.lua"))
+	p = build(t, repo, home, `shared = ["nvim"]`, func(o *plan.Options) { o.NoPrune = true })
+	if p.HasChanges() {
+		t.Fatalf("--no-prune still planned changes: %v", names(p, home))
 	}
-	if err := os.Symlink(filepath.Join(repo, "old"), filepath.Join(target, "stale")); err != nil {
-		t.Fatal(err)
-	}
-	p := build(t, repo, home, `
-[groups.g]
-files = { "~/cfg" = "cfg" }
-`, func(o *plan.Options) { o.NoPrune = true })
-	for _, a := range p.Actions {
-		if a.Type == plan.Prune {
-			t.Fatalf("unexpected prune: %v", names(p, home))
-		}
-	}
-}
-
-func TestProfilesAndOnly(t *testing.T) {
-	repo, home := setup(t)
-	write(t, filepath.Join(repo, "base"), "b")
-	write(t, filepath.Join(repo, "extra"), "e")
-	text := `
-[groups.base]
-link = { "~/base" = "base" }
-
-[profiles.personal.groups.extra]
-link = { "~/extra" = "extra" }
-`
-	p := build(t, repo, home, text, func(o *plan.Options) { o.Profiles = []string{"personal"} })
-	if got := names(p, home); !slices.Equal(got, []string{"create ~/base", "create ~/extra"}) {
-		t.Fatalf("with profile: %v", got)
-	}
-	p = build(t, repo, home, text, func(o *plan.Options) { o.Only = []string{"base"} })
-	if got := names(p, home); !slices.Equal(got, []string{"create ~/base"}) {
-		t.Fatalf("with --only: %v", got)
-	}
-	if _, err := plan.Build(mustParse(t, text), plan.Options{RepoRoot: repo, Home: home, Only: []string{"nope"}}); err == nil {
-		t.Fatal("unknown group did not error")
-	}
-}
-
-func TestOnlyDoesNotPruneOtherGroups(t *testing.T) {
-	repo, home := setup(t)
-	write(t, filepath.Join(repo, "a"), "a")
-	write(t, filepath.Join(repo, "b"), "b")
-	// b's link is ours but b is not selected.
-	if err := os.Symlink(filepath.Join(repo, "b"), filepath.Join(home, "b")); err != nil {
-		t.Fatal(err)
-	}
-	p := build(t, repo, home, `
-[groups.a]
-link = { "~/a" = "a" }
-
-[groups.b]
-link = { "~/b" = "b" }
-`, func(o *plan.Options) { o.Only = []string{"a"} })
-	for _, a := range p.Actions {
-		if a.Type == plan.Prune {
-			t.Fatalf("pruned another group's link: %v", names(p, home))
-		}
-	}
-}
-
-func TestPruneKeepsManifestOwnedLinks(t *testing.T) {
-	cases := []struct {
-		name       string
-		repoFiles  []string
-		manifest   string
-		deployOpts []func(*plan.Options)
-		after      func(t *testing.T, repo, home string)
-		opts       func(*plan.Options)
-		wantPruned []string
-	}{
-		{
-			name:      "only spares another group's files links",
-			repoFiles: []string{"agent/AGENTS.md", "skills/s.md"},
-			manifest: `
-[groups.agent]
-files = { "~/.pi/agent" = "agent" }
-
-[groups.skills]
-link = { "~/.pi/agent/skills" = "skills" }
-`,
-			opts: func(o *plan.Options) { o.Only = []string{"skills"} },
-		},
-		{
-			name:      "default run spares profile files links",
-			repoFiles: []string{"base/base.txt", "extra/e.txt"},
-			manifest: `
-[groups.base]
-files = { "~/cfg" = "base" }
-
-[profiles.personal.groups.extra]
-files = { "~/cfg/extra" = "extra" }
-`,
-			deployOpts: []func(*plan.Options){func(o *plan.Options) { o.Profiles = []string{"personal"} }},
-		},
-		{
-			name:      "link to a deleted source file is pruned",
-			repoFiles: []string{"cfg/a.txt"},
-			manifest: `
-[groups.g]
-files = { "~/cfg" = "cfg" }
-`,
-			after: func(t *testing.T, repo, _ string) {
-				t.Helper()
-				if err := os.Remove(filepath.Join(repo, "cfg/a.txt")); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantPruned: []string{"~/cfg/a.txt"},
-		},
-		{
-			name:      "link to a skipped path is pruned",
-			repoFiles: []string{"cfg/kept.txt", "cfg/tests/t.py"},
-			manifest: `
-skip = ["tests"]
-
-[groups.g]
-files = { "~/cfg" = "cfg" }
-`,
-			after: func(t *testing.T, repo, home string) {
-				t.Helper()
-				dir := filepath.Join(home, "cfg/tests")
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(filepath.Join(repo, "cfg/tests/t.py"), filepath.Join(dir, "t.py")); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantPruned: []string{"~/cfg/tests/t.py"},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			repo, home := setup(t)
-			for _, f := range tc.repoFiles {
-				write(t, filepath.Join(repo, f), f)
-			}
-			run(t, build(t, repo, home, tc.manifest, tc.deployOpts...), repo)
-			if tc.after != nil {
-				tc.after(t, repo, home)
-			}
-			var got []string
-			var runOpts []func(*plan.Options)
-			if tc.opts != nil {
-				runOpts = append(runOpts, tc.opts)
-			}
-			for _, a := range build(t, repo, home, tc.manifest, runOpts...).Actions {
-				if a.Type == plan.Prune {
-					got = append(got, plan.Abbrev(a.Target, home))
-				}
-			}
-			if !slices.Equal(got, tc.wantPruned) {
-				t.Fatalf("pruned = %v, want %v", got, tc.wantPruned)
-			}
-		})
-	}
-}
-
-func TestManifestErrors(t *testing.T) {
-	repo, home := setup(t)
-	write(t, filepath.Join(repo, "a"), "a")
-	write(t, filepath.Join(repo, "b"), "b")
-	if err := os.MkdirAll(filepath.Join(repo, "bdir"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		name string
-		text string
-		want string
-	}{
-		{
-			name: "duplicate target",
-			text: `
-[groups.a]
-link = { "~/x" = "a" }
-
-[groups.b]
-link = { "~/x" = "b" }
-`,
-			want: "duplicate target",
-		},
-		{
-			name: "missing source",
-			text: `
-[groups.a]
-link = { "~/x" = "nope" }
-`,
-			want: "missing source",
-		},
-		{
-			name: "files source is a file",
-			text: `
-[groups.a]
-files = { "~/x" = "a" }
-`,
-			want: "not a directory",
-		},
-		{
-			name: "files target inside link target",
-			text: `
-[groups.a]
-link  = { "~/x" = "a" }
-files = { "~/x/sub" = "bdir" }
-`,
-			want: "inside link target",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m, err := manifest.Parse(tc.text)
-			if err != nil {
-				t.Fatalf("parse: %v", err)
-			}
-			_, err = plan.Build(m, plan.Options{RepoRoot: repo, Home: home})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want containing %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func mustParse(t *testing.T, text string) *manifest.Manifest {
-	t.Helper()
-	m, err := manifest.Parse(text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
 }
