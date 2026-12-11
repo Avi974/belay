@@ -415,6 +415,104 @@ link = { "~/b" = "b" }
 	}
 }
 
+func TestPruneKeepsManifestOwnedLinks(t *testing.T) {
+	cases := []struct {
+		name       string
+		repoFiles  []string
+		manifest   string
+		deployOpts []func(*plan.Options)
+		after      func(t *testing.T, repo, home string)
+		opts       func(*plan.Options)
+		wantPruned []string
+	}{
+		{
+			name:      "only spares another group's files links",
+			repoFiles: []string{"agent/AGENTS.md", "skills/s.md"},
+			manifest: `
+[groups.agent]
+files = { "~/.pi/agent" = "agent" }
+
+[groups.skills]
+link = { "~/.pi/agent/skills" = "skills" }
+`,
+			opts: func(o *plan.Options) { o.Only = []string{"skills"} },
+		},
+		{
+			name:      "default run spares profile files links",
+			repoFiles: []string{"base/base.txt", "extra/e.txt"},
+			manifest: `
+[groups.base]
+files = { "~/cfg" = "base" }
+
+[profiles.personal.groups.extra]
+files = { "~/cfg/extra" = "extra" }
+`,
+			deployOpts: []func(*plan.Options){func(o *plan.Options) { o.Profiles = []string{"personal"} }},
+		},
+		{
+			name:      "link to a deleted source file is pruned",
+			repoFiles: []string{"cfg/a.txt"},
+			manifest: `
+[groups.g]
+files = { "~/cfg" = "cfg" }
+`,
+			after: func(t *testing.T, repo, _ string) {
+				t.Helper()
+				if err := os.Remove(filepath.Join(repo, "cfg/a.txt")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantPruned: []string{"~/cfg/a.txt"},
+		},
+		{
+			name:      "link to a skipped path is pruned",
+			repoFiles: []string{"cfg/kept.txt", "cfg/tests/t.py"},
+			manifest: `
+skip = ["tests"]
+
+[groups.g]
+files = { "~/cfg" = "cfg" }
+`,
+			after: func(t *testing.T, repo, home string) {
+				t.Helper()
+				dir := filepath.Join(home, "cfg/tests")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(repo, "cfg/tests/t.py"), filepath.Join(dir, "t.py")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantPruned: []string{"~/cfg/tests/t.py"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, home := setup(t)
+			for _, f := range tc.repoFiles {
+				write(t, filepath.Join(repo, f), f)
+			}
+			run(t, build(t, repo, home, tc.manifest, tc.deployOpts...), repo)
+			if tc.after != nil {
+				tc.after(t, repo, home)
+			}
+			var got []string
+			var runOpts []func(*plan.Options)
+			if tc.opts != nil {
+				runOpts = append(runOpts, tc.opts)
+			}
+			for _, a := range build(t, repo, home, tc.manifest, runOpts...).Actions {
+				if a.Type == plan.Prune {
+					got = append(got, plan.Abbrev(a.Target, home))
+				}
+			}
+			if !slices.Equal(got, tc.wantPruned) {
+				t.Fatalf("pruned = %v, want %v", got, tc.wantPruned)
+			}
+		})
+	}
+}
+
 func TestManifestErrors(t *testing.T) {
 	repo, home := setup(t)
 	write(t, filepath.Join(repo, "a"), "a")

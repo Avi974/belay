@@ -200,11 +200,7 @@ type planner struct {
 }
 
 func (p *planner) collect(groups map[string]manifest.Group) error {
-	names := make([]string, 0, len(groups))
-	for name := range groups {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := sortedGroupNames(groups)
 
 	explicit := map[string]string{}
 	for _, name := range names {
@@ -550,30 +546,10 @@ func (p *planner) prune() ([]Action, error) {
 	if len(p.entries) == 0 {
 		return nil, nil
 	}
-	protected := map[string]bool{}
-	for target := range p.planned {
-		protected[target] = true
-	}
-	// Protect every explicit target in the manifest, even groups not selected
-	// this run, so --only never prunes another group's links.
-	for _, g := range p.manifest.Groups {
-		for target := range g.Link {
-			protected[p.expand(target)] = true
-		}
-		for target := range g.Files {
-			protected[p.expand(target)] = true
-		}
-	}
-	for _, prof := range p.manifest.Profiles {
-		for _, g := range prof.Groups {
-			for target := range g.Link {
-				protected[p.expand(target)] = true
-			}
-			for target := range g.Files {
-				protected[p.expand(target)] = true
-			}
-		}
-	}
+	// Ownership is checked against every group the manifest could select, not
+	// just the ones selected this run, so --only and profiles never prune links
+	// another group would place.
+	owned := p.manifestGroups()
 
 	roots := map[string]bool{}
 	recursive := map[string]bool{}
@@ -607,7 +583,7 @@ func (p *planner) prune() ([]Action, error) {
 				if path == root || d.Type()&os.ModeSymlink == 0 {
 					return nil
 				}
-				if p.prunable(path, protected) {
+				if p.prunable(path, owned) {
 					add(path)
 				}
 				return nil
@@ -626,7 +602,7 @@ func (p *planner) prune() ([]Action, error) {
 			if d.Type()&os.ModeSymlink == 0 {
 				continue
 			}
-			if p.prunable(path, protected) {
+			if p.prunable(path, owned) {
 				add(path)
 			}
 		}
@@ -635,13 +611,130 @@ func (p *planner) prune() ([]Action, error) {
 	return actions, nil
 }
 
-func (p *planner) prunable(path string, protected map[string]bool) bool {
+func (p *planner) prunable(path string, owned []ownedGroup) bool {
 	resolved, err := resolveLink(path)
 	if err != nil {
 		return false // vanished or unreadable: leave it
 	}
 	// Foreign links are never touched; only links pointing into the repo are ours.
-	return pathWithin(resolved, p.repo) && !protected[path]
+	if !pathWithin(resolved, p.repo) {
+		return false
+	}
+	if _, planned := p.planned[path]; planned {
+		return false
+	}
+	return !p.ownedByManifest(path, resolved, owned)
+}
+
+// ownedGroup is one group as it could be selected, with the skip patterns that
+// apply to its files trees.
+type ownedGroup struct {
+	group manifest.Group
+	skip  []string
+}
+
+// manifestGroups returns every group definition the manifest could select,
+// ignoring --only and --profiles: the default groups, then the default groups
+// merged with each profile. Ownership checks consult all of them.
+func (p *planner) manifestGroups() []ownedGroup {
+	base := make(map[string]manifest.Group, len(p.manifest.Groups))
+	for name, g := range p.manifest.Groups {
+		base[name] = cloneGroup(g)
+	}
+	var out []ownedGroup
+	add := func(groups map[string]manifest.Group) {
+		for _, name := range sortedGroupNames(groups) {
+			g := groups[name]
+			skip := append(append([]string{}, p.manifest.Skip...), g.Skip...)
+			out = append(out, ownedGroup{group: g, skip: skip})
+		}
+	}
+	add(base)
+	for _, prof := range p.manifest.Profiles {
+		merged := make(map[string]manifest.Group, len(base)+len(prof.Groups))
+		for name, g := range base {
+			merged[name] = cloneGroup(g)
+		}
+		for name, g := range prof.Groups {
+			merged[name] = mergeGroup(merged[name], g)
+		}
+		add(merged)
+	}
+	return out
+}
+
+// ownedByManifest reports whether some group, selected or not, would place a
+// link at path pointing at resolved. It mirrors files-tree expansion without
+// walking the source trees: a link is owned when it equals an expanded link
+// target, or sits inside a files target with a destination that mirrors the
+// source, exists, and is not skipped.
+func (p *planner) ownedByManifest(path, resolved string, groups []ownedGroup) bool {
+	for _, og := range groups {
+		g := og.group
+		for _, target := range sortedKeys(g.Link) {
+			if p.expand(target) == path {
+				return true
+			}
+		}
+		for _, target := range sortedKeys(g.Files) {
+			root := p.expand(target)
+			if !pathWithin(path, root) {
+				continue
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				continue
+			}
+			source := filepath.Join(p.repo, g.Files[target])
+			if !pathWithin(source, p.repo) {
+				continue
+			}
+			if rel == "." {
+				// The files target itself: only ours when it points at the source.
+				if resolved == source {
+					return true
+				}
+				continue
+			}
+			if skipped, err := skipPath(rel, og.skip); err != nil || skipped {
+				continue
+			}
+			want := filepath.Join(source, rel)
+			if want != resolved {
+				continue
+			}
+			if _, err := os.Lstat(want); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cloneGroup(g manifest.Group) manifest.Group {
+	out := manifest.Group{Skip: append([]string(nil), g.Skip...)}
+	if g.Link != nil {
+		out.Link = make(map[string]string, len(g.Link))
+		for target, source := range g.Link {
+			out.Link[target] = source
+		}
+	}
+	if g.Files != nil {
+		out.Files = make(map[string]string, len(g.Files))
+		for target, source := range g.Files {
+			out.Files[target] = source
+		}
+	}
+	return out
+}
+
+func sortedGroupNames(groups map[string]manifest.Group) []string {
+	names := make([]string, 0, len(groups))
+	for name := range groups {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func sortedKeys(m map[string]string) []string {
