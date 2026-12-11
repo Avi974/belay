@@ -56,6 +56,7 @@ func TestParseErrors(t *testing.T) {
 		`[groups.nvim]
 link = { "~/.config/nvim" = "nvim" }`,
 		`personal = "../outside"`,
+		`personal = "."`,
 		`shared = [""]`,
 	} {
 		if _, err := manifest.Parse(text); err == nil {

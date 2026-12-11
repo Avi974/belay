@@ -93,6 +93,38 @@ func TestExitCodes(t *testing.T) {
 	}
 }
 
+func TestRepoResolution(t *testing.T) {
+	repo, home := setupCLI(t)
+	if err := os.WriteFile(filepath.Join(repo, "belay.toml"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// From a subdirectory, the nearest belay.toml wins.
+	t.Chdir(filepath.Join(repo, "nvim", "dot-config", "nvim"))
+	code, out, _ := exec(t, "--home", home, "-n")
+	if code != 1 || !strings.Contains(out, "+ ~/.config") {
+		t.Fatalf("belay.toml resolution = %d %q", code, out)
+	}
+
+	// Without belay.toml, the git toplevel is used.
+	other := t.TempDir()
+	for _, d := range []string{
+		filepath.Join(other, ".git"),
+		filepath.Join(other, "demo", "dot-config", "demo"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(other, "demo", "dot-config", "demo", "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(other, "demo", "dot-config", "demo"))
+	code, out, _ = exec(t, "--home", home, "-n")
+	if code != 1 || !strings.Contains(out, "+ ~/.config") {
+		t.Fatalf("git toplevel resolution = %d %q", code, out)
+	}
+}
+
 func TestFlags(t *testing.T) {
 	repo, home := setupCLI(t)
 

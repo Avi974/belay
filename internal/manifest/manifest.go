@@ -65,7 +65,7 @@ func Parse(text string) (*Config, error) {
 
 // Validate checks the structural rules that do not depend on the filesystem.
 func (c *Config) Validate() error {
-	if strings.HasPrefix(c.Personal, "/") || strings.Contains(c.Personal, "..") {
+	if c.Personal == "." || strings.HasPrefix(c.Personal, "/") || strings.Contains(c.Personal, "..") {
 		return fmt.Errorf("belay.toml: personal must be a repo-relative directory, got %q", c.Personal)
 	}
 	for _, s := range c.Shared {

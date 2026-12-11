@@ -247,6 +247,34 @@ func TestPositionalSelection(t *testing.T) {
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/mine"})
 }
 
+func TestPersonalDirIsNotAPackage(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
+	// A dot- entry directly in the personal dir must be ignored.
+	write(t, filepath.Join(repo, "personal", "dot-config", "x"), "x")
+	write(t, filepath.Join(repo, "personal", "mine", "dot-config", "mine", "y"), "y")
+	p := build(t, repo, home, "", func(o *plan.Options) { o.Personal = true })
+	var pkgs []string
+	for _, pkg := range p.Packages {
+		pkgs = append(pkgs, pkg.Name)
+	}
+	want(t, pkgs, []string{"a", "mine"})
+	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"})
+}
+
+func TestDuplicateTarget(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-gitconfig"), "a")
+	write(t, filepath.Join(repo, "b", "dot-gitconfig"), "b")
+	cfg, err := manifest.Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home}); err == nil {
+		t.Fatal("expected a duplicate target error")
+	}
+}
+
 func TestUnknownPackage(t *testing.T) {
 	repo, home := setup(t)
 	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
@@ -443,6 +471,19 @@ func TestPrunePreservesOtherPackagesWhenSubset(t *testing.T) {
 	run(t, p, repo)
 	if _, err := os.Lstat(filepath.Join(home, ".config", "git")); err != nil {
 		t.Fatalf("git link removed: %v", err)
+	}
+}
+
+func TestPruneKeepsRealFiles(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"), "vim")
+	p := build(t, repo, home, `shared = ["nvim"]`)
+	run(t, p, repo)
+	keep := filepath.Join(home, ".config", "nvim", "keep.txt")
+	write(t, keep, "keep")
+	p = build(t, repo, home, `shared = ["nvim"]`)
+	if slices.Contains(names(p, home), "prune ~/.config/nvim/keep.txt") {
+		t.Fatalf("real file planned for prune: %v", names(p, home))
 	}
 }
 
