@@ -28,7 +28,6 @@ type node struct {
 	isDir  bool
 	pkgs   map[string]bool
 	marker bool // a .belay-shared file sits in the source directory
-	junk   bool // an entry below is skipped, so this dir cannot be linked whole
 }
 
 // layout is the fully folded tree for every package, selected or not.
@@ -207,7 +206,6 @@ func (l *layout) walk(pkg, source, target string) error {
 			if skipped, err := junk(e.Name(), l.skip); err != nil {
 				return err
 			} else if skipped {
-				l.nodes[target].junk = true
 				continue
 			}
 			if err := l.walk(pkg, filepath.Join(source, e.Name()), filepath.Join(target, mapName(e.Name()))); err != nil {
@@ -305,14 +303,12 @@ func (l *layout) decideReal(cfg *manifest.Config) error {
 			return fmt.Errorf("belay.toml: shared entry %q matches no package or planned directory", entry)
 		}
 	}
-	// dot- renaming at depth and skipped junk: a whole-directory link would
-	// expose the dot- name or the junk, so every ancestor is real.
+	// dot- renaming at depth: a whole-directory link would expose the dot-
+	// name, so every ancestor is real. Junk does not force a real directory:
+	// it is ignored state, harmless inside a whole-directory link.
 	for target, n := range l.nodes {
-		if filepath.Base(target) == filepath.Base(n.source) && !n.junk {
+		if filepath.Base(target) == filepath.Base(n.source) {
 			continue
-		}
-		if n.junk {
-			l.real[target] = true
 		}
 		for d := filepath.Dir(target); pathWithin(d, l.home); d = filepath.Dir(d) {
 			l.real[d] = true

@@ -182,11 +182,10 @@ func TestFolding(t *testing.T) {
 			},
 		},
 		{
-			name:  "junk forces real directories",
-			files: []string{"nvim/dot-config/nvim/.DS_Store", "nvim/dot-config/nvim/init.lua"},
-			want: []string{
-				"create ~/.config", "create ~/.config/nvim", "create ~/.config/nvim/init.lua",
-			},
+			// Junk is ignored state; it must not split an otherwise whole link.
+			name:  "junk does not force real directories",
+			files: []string{"nvim/dot-config/nvim/.DS_Store", "nvim/dot-config/nvim/__pycache__/x.pyc", "nvim/dot-config/nvim/init.lua"},
+			want:  []string{"create ~/.config"},
 		},
 		{
 			name:  "non-dot names keep their name",
