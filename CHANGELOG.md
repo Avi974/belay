@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/sfrieds3/belay/compare/v0.1.0...v0.2.0) (2026-12-12)
+
+
+### Features
+
+* **cli:** add zsh, bash, and fish completion ([#2](https://github.com/sfrieds3/belay/issues/2)) ([9dfd9a0](https://github.com/sfrieds3/belay/commit/9dfd9a094e36f1c920d2eb0eeb1f297015effcb3))
+* **cli:** color the output ([#3](https://github.com/sfrieds3/belay/issues/3)) ([46ecaf7](https://github.com/sfrieds3/belay/commit/46ecaf77319f0255d70b626c6229446d1c610e82))
+
 ## 0.1.0 (2026-12-12)
 
 
