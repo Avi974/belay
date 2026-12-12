@@ -1,5 +1,10 @@
 # belay
 
+[![CI](https://github.com/sfrieds3/belay/actions/workflows/ci.yml/badge.svg)](https://github.com/sfrieds3/belay/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sfrieds3/belay)](https://github.com/sfrieds3/belay/releases/latest)
+[![Go](https://img.shields.io/github/go-mod/go-version/sfrieds3/belay?logo=go)](https://go.dev)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A small Go CLI that links a dotfiles repo into place, replacing GNU Stow. The repo's folder structure decides what gets linked and where: packages are top-level directories, `dot-` entries deploy into home with `dot-` renamed to `.`, and directories shared by two or more packages are created real so each package can keep its own entries there.
 
 Why: no manifest of every link, no folding surprises, scoped pruning, relative symlinks that survive moving the repo, and JSON-free, scriptable exit codes.
