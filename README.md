@@ -32,6 +32,7 @@ The layout is decided from the repo, across all packages (default and optional g
 - entries from two or more packages land in it or below it;
 - it is marked shared: a `.belay-shared` file in the source directory, a `shared` config entry naming the package (every directory in it becomes real, like `stow --no-folding`), or a `shared` entry naming a `~/path` target directory;
 - it is an ancestor of a real directory;
+- it is an ancestor of an explicit config link target (see below);
 - a descendant needs `dot-` renaming (a whole-directory link would expose the `dot-` name).
 
 Every other directory is linked whole at its highest non-real level, and files whose parent is real are linked individually. Because unselected packages count too, `belay nvim` and `belay -w work` always produce the same layout.
@@ -44,13 +45,24 @@ Every other directory is linked whole at its highest non-real level, and files w
 shared = ["ssh", "~/.local/bin"]
 skip = ["*.swp"]        # extra junk patterns
 
+[links]                # explicit placements, target -> source
+"~/.tool.conf" = "extras/tool.conf"
+"/etc/demo.conf" = "/srv/demo.conf"
+
 [optional.work]        # a group of packages
 dir = "personal"       # repo-relative, default the group name
+
+[optional.work.links]  # deployed with the group
+"~/.work.conf" = "work.conf"
 ```
+
+Link targets are `~/...` or absolute. Sources are `~/...` (relative to the target home), absolute, or repo-relative. The parent directory of every link target is created real, so a link is never buried inside a whole-directory package link, and a config link counts for folding even when its group is not selected. Top-level `[links]` deploy on ordinary runs but not when positional names restrict the run; a group's `links` deploy when that group is selected (by `-w` or by name). A target may belong to only one owner: a duplicate across `[links]`, groups, or packages is an error naming both.
+
+A config link whose source is missing is reported as `? TARGET (source missing: SOURCE)` and changes nothing (not an error, and not a pending change). An existing symlink at the target that points elsewhere is relinked, even a foreign one; a real file or directory is a conflict and is left untouched. Links with a source inside the repo are stored relative, others absolute. Belay is stateless: removing an outside-repo link from the config simply stops managing it (nothing is pruned, since pruning only removes repo-pointing symlinks).
 
 Unknown keys are errors, as is a `shared` entry that names no package and no planned target directory. Built-in junk (`__pycache__/`, `*.pyc`, `.DS_Store`, `.belay-shared`) is always skipped inside deployed trees.
 
-A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.config/belay/config.toml`, on every platform) merges on top of the repo config: `shared` and `skip` concatenate, and `[optional.NAME]` merges per name with the local `dir` winning. It also accepts `repo = "~/path"`, which is local-only (an error in `belay.toml`) and resolves the repo root when `-C` is absent and no `belay.toml` is found walking up from the current directory. Missing config files are fine; unknown keys are errors that name the file.
+A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.config/belay/config.toml`, on every platform) merges on top of the repo config: `shared` and `skip` concatenate, `[optional.NAME]` merges per name with the local `dir` winning, and `links` (top-level and per group) merge per target with the local source winning. It also accepts `repo = "~/path"`, which is local-only (an error in `belay.toml`) and resolves the repo root when `-C` is absent and no `belay.toml` is found walking up from the current directory. Missing config files are fine; unknown keys are errors that name the file.
 
 ## Usage
 
@@ -74,7 +86,7 @@ belay [flags] [PACKAGE|GROUP...]
 
 Positional names restrict the run to exactly those packages or optional groups; unknown names are errors.
 
-Output is one line per action: `+` create, `~` relink or migrate, `-` prune, `!` conflict.
+Output is one line per action: `+` create, `~` relink or migrate, `-` prune, `!` conflict, `?` missing source (no-op).
 
 Exit codes: `0` ok or in sync, `1` changes pending (`--check` only), `2` conflicts or errors.
 
@@ -84,7 +96,7 @@ Exit codes: `0` ok or in sync, `1` changes pending (`--check` only), `2` conflic
 - Pruning only scans real directories the plan manages (home non-recursively). Only our symlinks that the full plan would not place are removed, so dangling links and links into non-package repo paths go away while other packages' links survive a subset run.
 - An old folded directory symlink where a real directory is now wanted is migrated to a real directory and per-file links.
 - A real directory holding only our matching links (and empty directories) where a whole-directory link is now wanted is replaced by the link; anything else is a conflict.
-- Links are relative, so a moved repo keeps working.
+- Links are relative when the source is inside the repo, so a moved repo keeps working; config links to outside sources are absolute.
 - Runs are idempotent: a second run reports nothing to do.
 
 ## Development
