@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sfrieds3/belay/internal/apply"
@@ -116,12 +117,12 @@ func want(t *testing.T, got, want []string) {
 
 func TestFolding(t *testing.T) {
 	tests := []struct {
-		name     string
-		files    []string // repo-relative
-		dirs     []string
-		cfg      string
-		personal bool
-		want     []string
+		name  string
+		files []string // repo-relative
+		dirs  []string
+		cfg   string
+		with  []string
+		want  []string
 	}{
 		{
 			name:  "single package links whole",
@@ -164,15 +165,41 @@ func TestFolding(t *testing.T) {
 			},
 		},
 		{
-			name:  "personal package participates in folding when unselected",
+			name:  "optional package participates in folding when unselected",
 			files: []string{"a/dot-config/a/x", "personal/mine/dot-config/mine/y"},
+			cfg:   "[optional.personal]",
 			want:  []string{"create ~/.config", "create ~/.config/a"},
 		},
 		{
-			name:     "personal package deploys with -P",
-			files:    []string{"a/dot-config/a/x", "personal/mine/dot-config/mine/y"},
-			personal: true,
-			want:     []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"},
+			name:  "optional package deploys with --with",
+			files: []string{"a/dot-config/a/x", "personal/mine/dot-config/mine/y"},
+			cfg:   "[optional.personal]",
+			with:  []string{"personal"},
+			want:  []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"},
+		},
+		{
+			name:  "multiple groups deploy together",
+			files: []string{"a/dot-config/a/x", "work/mine/dot-config/mine/y", "extra/tool/dot-config/tool/z"},
+			cfg:   "[optional.work]\n[optional.extra]",
+			with:  []string{"work", "extra"},
+			want: []string{
+				"create ~/.config", "create ~/.config/a",
+				"create ~/.config/mine", "create ~/.config/tool",
+			},
+		},
+		{
+			name:  "--with all deploys every group",
+			files: []string{"work/mine/dot-config/mine/y", "extra/tool/dot-config/tool/z"},
+			cfg:   "[optional.work]\n[optional.extra]",
+			with:  []string{"all"},
+			want:  []string{"create ~/.config", "create ~/.config/mine", "create ~/.config/tool"},
+		},
+		{
+			name:  "optional group directory is configurable",
+			files: []string{"a/dot-config/a/x", "personal/mine/dot-config/mine/y"},
+			cfg:   "[optional.work]\ndir = \"personal\"",
+			with:  []string{"work"},
+			want:  []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"},
 		},
 		{
 			name:  "dot rename at depth forces real directories",
@@ -203,8 +230,8 @@ func TestFolding(t *testing.T) {
 				mkdir(t, filepath.Join(repo, d))
 			}
 			var opts []func(*plan.Options)
-			if tt.personal {
-				opts = append(opts, func(o *plan.Options) { o.Personal = true })
+			if len(tt.with) > 0 {
+				opts = append(opts, func(o *plan.Options) { o.With = tt.with })
 			}
 			p := build(t, repo, home, tt.cfg, opts...)
 			want(t, names(p, home), tt.want)
@@ -224,11 +251,11 @@ func TestDiscoveryIgnoresNonPackages(t *testing.T) {
 	want(t, names(p, home), []string{"create ~/.config"})
 }
 
-func TestPersonalDirConfigurable(t *testing.T) {
+func TestOptionalDirConfigurable(t *testing.T) {
 	repo, home := setup(t)
 	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
 	write(t, filepath.Join(repo, "work", "mine", "dot-config", "mine", "y"), "y")
-	p := build(t, repo, home, `personal = "work"`, func(o *plan.Options) { o.Personal = true })
+	p := build(t, repo, home, `[optional.work]`, func(o *plan.Options) { o.With = []string{"work"} })
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"})
 }
 
@@ -240,25 +267,56 @@ func TestPositionalSelection(t *testing.T) {
 	// b still counts for folding, but only a is deployed.
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a"})
 
-	// A personal name selects just that package.
+	// A package in an optional group selects just that package.
 	write(t, filepath.Join(repo, "personal", "mine", "dot-config", "mine", "z"), "z")
-	p = build(t, repo, home, "", func(o *plan.Options) { o.Packages = []string{"mine"} })
+	p = build(t, repo, home, "[optional.personal]", func(o *plan.Options) { o.Packages = []string{"mine"} })
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/mine"})
+
+	// A group name selects every package of the group.
+	write(t, filepath.Join(repo, "personal", "other", "dot-config", "other", "w"), "w")
+	p = build(t, repo, home, "[optional.personal]", func(o *plan.Options) { o.Packages = []string{"personal"} })
+	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/mine", "create ~/.config/other"})
 }
 
-func TestPersonalDirIsNotAPackage(t *testing.T) {
+func TestOptionalDirIsNotAPackage(t *testing.T) {
 	repo, home := setup(t)
 	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
-	// A dot- entry directly in the personal dir must be ignored.
+	// A dot- entry directly in an optional group dir must be ignored.
 	write(t, filepath.Join(repo, "personal", "dot-config", "x"), "x")
 	write(t, filepath.Join(repo, "personal", "mine", "dot-config", "mine", "y"), "y")
-	p := build(t, repo, home, "", func(o *plan.Options) { o.Personal = true })
+	p := build(t, repo, home, "[optional.personal]", func(o *plan.Options) { o.With = []string{"personal"} })
 	var pkgs []string
 	for _, pkg := range p.Packages {
 		pkgs = append(pkgs, pkg.Name)
 	}
 	want(t, pkgs, []string{"a", "mine"})
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"})
+}
+
+func TestGroupNameCollision(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "work", "dot-config", "work", "x"), "x")
+	cfg, err := manifest.Parse("[optional.work]\ndir = \"personal\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
+	if err == nil || !strings.Contains(err.Error(), "optional group") {
+		t.Fatalf("expected a group name collision, got %v", err)
+	}
+}
+
+func TestDuplicatePackageAcrossGroups(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "x", "demo", "dot-config", "demo", "a"), "a")
+	write(t, filepath.Join(repo, "y", "demo", "dot-config", "demo", "b"), "b")
+	cfg, err := manifest.Parse("[optional.x]\n[optional.y]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home}); err == nil {
+		t.Fatal("expected a duplicate package error")
+	}
 }
 
 func TestDuplicateTarget(t *testing.T) {

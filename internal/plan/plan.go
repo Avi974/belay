@@ -52,9 +52,9 @@ func (a Action) IsConflict() bool { return a.Type == Conflict }
 type Options struct {
 	RepoRoot string
 	Home     string
-	// Personal also deploys personal packages.
-	Personal bool
-	// Packages restricts the run to the named packages (personal names allowed).
+	// With deploys the named optional groups ("all" is every group).
+	With []string
+	// Packages restricts the run to the named packages or optional groups.
 	Packages []string
 	NoPrune  bool
 }
@@ -107,7 +107,7 @@ func Build(cfg *manifest.Config, opts Options) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	selected, err := l.selectPackages(opts.Packages, opts.Personal)
+	selected, err := l.selectPackages(opts.Packages, opts.With)
 	if err != nil {
 		return nil, err
 	}

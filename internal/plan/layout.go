@@ -14,11 +14,11 @@ import (
 	"github.com/sfrieds3/belay/internal/manifest"
 )
 
-// Package is one deployable top-level package directory.
+// Package is one deployable package directory.
 type Package struct {
-	Name     string
-	Dir      string
-	Personal bool
+	Name  string
+	Dir   string
+	Group string // optional group name; "" is the default group
 }
 
 // node is one deployed target path contributed by one or more packages.
@@ -36,6 +36,7 @@ type layout struct {
 	home     string
 	skip     []string
 	pkgs     []Package
+	groups   map[string]bool
 	nodes    map[string]*node
 	children map[string][]string // parent target -> child targets
 	real     map[string]bool
@@ -50,63 +51,66 @@ type linkEntry struct {
 }
 
 // discover finds the packages of the repo: top-level non-hidden directories
-// with at least one dot-* entry, plus the same one level down inside the
-// personal directory.
-func discover(repo, personal string) ([]Package, error) {
-	entries, err := os.ReadDir(repo)
-	if err != nil {
-		return nil, err
+// with at least one dot-* entry (excluding every optional group's directory),
+// plus the same one level down inside each optional group's directory. A
+// group directory need not exist.
+func discover(repo string, groups map[string]manifest.Group) ([]Package, error) {
+	groupNames := make([]string, 0, len(groups))
+	groupDirs := map[string]bool{}
+	for name := range groups {
+		groupNames = append(groupNames, name)
 	}
-	personalDir := filepath.Join(repo, personal)
+	sort.Strings(groupNames)
+	for _, name := range groupNames {
+		groupDirs[filepath.Join(repo, groups[name].DirFor(name))] = true
+	}
 	var pkgs []Package
 	names := map[string]string{}
-	add := func(name, dir string, isPersonal bool) error {
+	add := func(name, dir, group string) error {
+		if _, ok := groups[name]; ok {
+			return fmt.Errorf("package %q has the same name as an optional group", name)
+		}
 		if prev, ok := names[name]; ok {
 			return fmt.Errorf("package %q is both %s and %s", name, prev, dir)
 		}
 		names[name] = dir
-		pkgs = append(pkgs, Package{Name: name, Dir: dir, Personal: isPersonal})
+		pkgs = append(pkgs, Package{Name: name, Dir: dir, Group: group})
 		return nil
 	}
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		dir := filepath.Join(repo, e.Name())
-		if dir == personalDir {
-			continue
-		}
-		ok, err := hasDotEntry(dir)
+	scan := func(parent, group string) error {
+		entries, err := os.ReadDir(parent)
 		if err != nil {
-			return nil, err
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
 		}
-		if !ok {
-			continue
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			dir := filepath.Join(parent, e.Name())
+			if group == "" && groupDirs[dir] {
+				continue
+			}
+			ok, err := hasDotEntry(dir)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			if err := add(e.Name(), dir, group); err != nil {
+				return err
+			}
 		}
-		if err := add(e.Name(), dir, false); err != nil {
-			return nil, err
-		}
+		return nil
 	}
-	personalEntries, err := os.ReadDir(personalDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
-		}
-		personalEntries = nil
+	if err := scan(repo, ""); err != nil {
+		return nil, err
 	}
-	for _, e := range personalEntries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		dir := filepath.Join(personalDir, e.Name())
-		ok, err := hasDotEntry(dir)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
-		if err := add(e.Name(), dir, true); err != nil {
+	for _, name := range groupNames {
+		if err := scan(filepath.Join(repo, groups[name].DirFor(name)), name); err != nil {
 			return nil, err
 		}
 	}
@@ -222,15 +226,20 @@ func (l *layout) walk(pkg, source, target string) error {
 
 // buildLayout maps every package into home and folds the result.
 func buildLayout(repo, home string, cfg *manifest.Config) (*layout, error) {
-	pkgs, err := discover(repo, cfg.Personal)
+	pkgs, err := discover(repo, cfg.Optional)
 	if err != nil {
 		return nil, err
+	}
+	groups := make(map[string]bool, len(cfg.Optional))
+	for name := range cfg.Optional {
+		groups[name] = true
 	}
 	l := &layout{
 		repo:     repo,
 		home:     home,
 		skip:     cfg.Skip,
 		pkgs:     pkgs,
+		groups:   groups,
 		nodes:    map[string]*node{},
 		children: map[string][]string{},
 		real:     map[string]bool{home: true},
@@ -389,29 +398,52 @@ func (l *layout) findPackage(name string) (Package, bool) {
 	return Package{}, false
 }
 
-// selectPackages resolves the positional names and the personal flag.
-func (l *layout) selectPackages(names []string, personal bool) (map[string]bool, error) {
+// groupPackages adds every package of a group to selected.
+func (l *layout) groupPackages(group string, selected map[string]bool) {
+	for _, p := range l.pkgs {
+		if p.Group == group {
+			selected[p.Name] = true
+		}
+	}
+}
+
+// selectPackages resolves the positional names and the --with groups.
+// Positional names (packages or groups) restrict the run to exactly those;
+// otherwise the default group plus every --with group deploys.
+func (l *layout) selectPackages(names, with []string) (map[string]bool, error) {
 	selected := map[string]bool{}
 	if len(names) > 0 {
 		for _, name := range names {
-			if _, ok := l.findPackage(name); !ok {
-				return nil, fmt.Errorf("unknown package %q", name)
+			if _, ok := l.findPackage(name); ok {
+				selected[name] = true
+				continue
 			}
-			selected[name] = true
+			if l.groups[name] {
+				l.groupPackages(name, selected)
+				continue
+			}
+			return nil, fmt.Errorf("unknown package or optional group %q", name)
 		}
-	} else {
-		for _, p := range l.pkgs {
-			if !p.Personal {
-				selected[p.Name] = true
-			}
+		return selected, nil
+	}
+	for _, p := range l.pkgs {
+		if p.Group == "" {
+			selected[p.Name] = true
 		}
 	}
-	if personal {
-		for _, p := range l.pkgs {
-			if p.Personal {
-				selected[p.Name] = true
+	for _, group := range with {
+		if group == "all" {
+			for _, p := range l.pkgs {
+				if p.Group != "" {
+					selected[p.Name] = true
+				}
 			}
+			continue
 		}
+		if !l.groups[group] {
+			return nil, fmt.Errorf("unknown optional group %q", group)
+		}
+		l.groupPackages(group, selected)
 	}
 	return selected, nil
 }
