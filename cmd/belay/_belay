@@ -1,0 +1,54 @@
+#compdef belay
+
+# belay zsh completion.
+#
+# Install for the current session:
+#   source <(belay completion zsh)
+# Or save it on your fpath as _belay (after compinit):
+#   belay completion zsh > "${fpath[1]}/_belay"
+
+_belay() {
+  local -a names flags
+  names=(${(f)"$(belay --names 2>/dev/null)"})
+  flags=(
+    --dir --home --with --local-config --no-local --check --no-prune
+    --quiet --names --color --version --help
+  )
+
+  # A flag waiting for its argument.
+  case ${words[CURRENT-1]} in
+    -C|--dir|--home) _directories; return ;;
+    -w|--with) _values 'group' $names all; return ;;
+    --local-config) _files; return ;;
+    --color) _values 'when' auto always never; return ;;
+  esac
+
+  if (( CURRENT == 2 )); then
+    if [[ ${words[2]} == -?* ]]; then
+      _values -s ' ' 'flag' $flags
+    else
+      _describe -t command 'command' '(completion:print a shell completion script)'
+      _describe -t name 'package or group' names
+    fi
+    return
+  fi
+
+  if [[ ${words[2]} == completion ]]; then
+    _values 'shell' zsh bash fish
+    return
+  fi
+
+  if [[ ${words[CURRENT]} == -?* ]]; then
+    _values -s ' ' 'flag' $flags
+    return
+  fi
+
+  _describe -t name 'package or group' names
+}
+
+# Run on first autoload via fpath; register when sourced after compinit.
+if [[ ${funcstack[1]} == _belay ]]; then
+  _belay "$@"
+elif (( $+functions[compdef] )); then
+  compdef _belay belay
+fi

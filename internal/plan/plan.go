@@ -89,6 +89,28 @@ func (p *Plan) HasChanges() bool {
 	return false
 }
 
+// Names returns the repo's package and optional group names, sorted. It is
+// used by shell completion and reports nothing about the current filesystem.
+func Names(repo string, cfg *manifest.Config) ([]string, error) {
+	repo, err := filepath.Abs(repo)
+	if err != nil {
+		return nil, err
+	}
+	pkgs, err := discover(repo, cfg.Optional)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(pkgs)+len(cfg.Optional))
+	for _, p := range pkgs {
+		names = append(names, p.Name)
+	}
+	for name := range cfg.Optional {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // Build computes the plan for the selected packages.
 func Build(cfg *manifest.Config, opts Options) (*Plan, error) {
 	repo, err := filepath.Abs(opts.RepoRoot)

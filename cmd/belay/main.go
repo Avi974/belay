@@ -29,6 +29,7 @@ deploy only when selected.
 
 Usage:
   belay [flags] [PACKAGE|GROUP...]
+  belay completion (zsh|bash|fish)
 
 Flags:
   -C, --dir DIR            repo root (default: the belay.toml or git root
@@ -43,6 +44,7 @@ Flags:
                            change
       --no-prune           do not remove stale links
   -q, --quiet              only print changes and errors
+      --names              print package and group names (for completion)
       --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
 
@@ -64,6 +66,15 @@ func (s *stringList) Set(v string) error {
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	// completion is a subcommand, so it must be handled before flag parsing.
+	if len(args) > 0 && args[0] == "completion" {
+		if err := cmdCompletion(args[1:], stdout); err != nil {
+			fmt.Fprintf(stderr, "belay: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+
 	fs := flag.NewFlagSet("belay", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usageText) }
@@ -77,6 +88,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		check       bool
 		noPrune     bool
 		quiet       bool
+		names       bool
 		showVer     bool
 		color       string
 	)
@@ -92,6 +104,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&noPrune, "no-prune", false, "skip pruning")
 	fs.BoolVar(&quiet, "q", false, "quiet")
 	fs.BoolVar(&quiet, "quiet", false, "quiet")
+	fs.BoolVar(&names, "names", false, "print package and group names")
 	fs.StringVar(&color, "color", string(colorAuto), "color output: auto, always, never")
 	fs.BoolVar(&showVer, "version", false, "print version")
 
@@ -115,20 +128,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	out := newPainter(stdout, mode)
 	errs := newPainter(stderr, mode)
 	fail := func(msg string) { fmt.Fprintln(stderr, errs.red("belay: "+msg)) }
-
-	if home == "" {
-		home = os.Getenv("HOME")
-	}
-	if home == "" {
-		fail("--home is required when $HOME is unset")
-		return 2
-	}
-	home, err := filepath.Abs(home)
-	if err != nil {
-		fail(err.Error())
-		return 2
-	}
 	var local *manifest.Config
+	var err error
 	if !noLocal {
 		local, err = manifest.LoadLocal(localConfigPath(localConfig))
 		if err != nil {
@@ -147,6 +148,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg.Merge(local)
+	if names {
+		list, err := plan.Names(repo, cfg)
+		if err != nil {
+			fail(err.Error())
+			return 2
+		}
+		for _, name := range list {
+			fmt.Fprintln(stdout, name)
+		}
+		return 0
+	}
+	if home == "" {
+		home = os.Getenv("HOME")
+	}
+	if home == "" {
+		fail("--home is required when $HOME is unset")
+		return 2
+	}
+	home, err = filepath.Abs(home)
+	if err != nil {
+		fail(err.Error())
+		return 2
+	}
 	p, err := plan.Build(cfg, plan.Options{
 		RepoRoot: repo,
 		Home:     home,

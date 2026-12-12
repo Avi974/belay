@@ -68,6 +68,7 @@ A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.
 
 ```
 belay [flags] [PACKAGE|GROUP...]
+belay completion (zsh|bash|fish)
 
   -C, --dir DIR            repo root (default: the belay.toml or git root found
                            by walking up, else the local repo key)
@@ -81,6 +82,7 @@ belay [flags] [PACKAGE|GROUP...]
                            change
       --no-prune           do not remove stale links
   -q, --quiet              only print changes and errors
+      --names              print package and group names (for completion)
       --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
 ```
@@ -90,6 +92,19 @@ Positional names restrict the run to exactly those packages or optional groups; 
 Output is one line per action: `+` create, `~` relink or migrate, `-` prune, `!` conflict, `?` missing source (no-op). On a terminal the markers are colored (green create, yellow relink, magenta prune, red conflict, dim missing) and the detail in parentheses is dimmed; `--color always` or `never` overrides the detection, and `NO_COLOR` or `TERM=dumb` disables auto color.
 
 Exit codes: `0` ok or in sync, `1` changes pending (`--check` only), `2` conflicts or errors.
+
+## Completion
+
+`belay completion SHELL` prints a completion script for `zsh`, `bash`, or `fish`. The scripts complete flags and, from the repo resolved in the current directory, package and group names (via `belay --names`).
+
+```sh
+# zsh: on the fpath after compinit
+belay completion zsh > "${fpath[1]}/_belay"
+# bash
+belay completion bash > /etc/bash_completion.d/belay
+# fish
+belay completion fish > ~/.config/fish/completions/belay.fish
+```
 
 ## Safety rules
 
