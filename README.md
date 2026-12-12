@@ -22,11 +22,11 @@ example/
 
 `demo/dot-config/demo/init.conf` becomes `~/.config/demo/init.conf`, and `demo/dot-bashrc` becomes `~/.bashrc`. Naming applies at every depth: any `dot-foo` component becomes `.foo`.
 
-Personal packages live one level down inside the personal directory (`personal/` by default) and behave exactly like the others. They only deploy with `-P` or when named on the command line, but they still count when deciding which directories are shared.
+Optional groups hold packages one level down inside a group directory declared in the config (`[optional.NAME]`, directory `NAME` by default). Their packages behave exactly like the others and count when deciding which directories are shared, but they only deploy with `-w GROUP` (or `--with all`) or when the group or package is named on the command line.
 
 ## Folding
 
-The layout is decided from the repo, across all packages (default and personal), never from what already exists in `$HOME`. A target directory is created real, with its contents linked individually, when any of these holds:
+The layout is decided from the repo, across all packages (default and optional groups), never from what already exists in `$HOME`. A target directory is created real, with its contents linked individually, when any of these holds:
 
 - it is home, or an ancestor of a home-level entry (home is always real);
 - entries from two or more packages land in it or below it;
@@ -34,35 +34,45 @@ The layout is decided from the repo, across all packages (default and personal),
 - it is an ancestor of a real directory;
 - a descendant needs `dot-` renaming (a whole-directory link would expose the `dot-` name).
 
-Every other directory is linked whole at its highest non-real level, and files whose parent is real are linked individually. Because unselected packages count too, `belay nvim` and `belay --personal` always produce the same layout.
+Every other directory is linked whole at its highest non-real level, and files whose parent is real are linked individually. Because unselected packages count too, `belay nvim` and `belay -w work` always produce the same layout.
 
 ## Config
 
 `belay.toml` is optional:
 
 ```toml
-personal = "personal"   # default "personal"
 shared = ["ssh", "~/.local/bin"]
 skip = ["*.swp"]        # extra junk patterns
+
+[optional.work]        # a group of packages
+dir = "personal"       # repo-relative, default the group name
 ```
 
 Unknown keys are errors, as is a `shared` entry that names no package and no planned target directory. Built-in junk (`__pycache__/`, `*.pyc`, `.DS_Store`, `.belay-shared`) is always skipped inside deployed trees.
 
+A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.config/belay/config.toml`, on every platform) merges on top of the repo config: `shared` and `skip` concatenate, and `[optional.NAME]` merges per name with the local `dir` winning. It also accepts `repo = "~/path"`, which is local-only (an error in `belay.toml`) and resolves the repo root when `-C` is absent and no `belay.toml` is found walking up from the current directory. Missing config files are fine; unknown keys are errors that name the file.
+
 ## Usage
 
 ```
-belay [flags] [PACKAGE...]
+belay [flags] [PACKAGE|GROUP...]
 
-  -C, --dir DIR       repo root (default: the belay.toml or git root found by walking up)
-      --home DIR      target home (default: $HOME)
-  -P, --personal      also deploy personal packages
-  -n, --check         dry run: print the plan; exit 1 if anything would change
-      --no-prune      do not remove stale links
-  -q, --quiet         only print changes and errors
-      --version       print the version
+  -C, --dir DIR            repo root (default: the belay.toml or git root found
+                           by walking up, else the local repo key)
+      --home DIR           target home (default: $HOME)
+  -w, --with GROUP         deploy an optional group (repeatable; all = every
+                           group)
+      --local-config FILE  local config (default:
+                           $XDG_CONFIG_HOME/belay/config.toml)
+      --no-local           skip the local config
+  -n, --check              dry run: print the plan; exit 1 if anything would
+                           change
+      --no-prune           do not remove stale links
+  -q, --quiet              only print changes and errors
+      --version            print the version
 ```
 
-Positional names restrict the run to those packages; unknown names are errors.
+Positional names restrict the run to exactly those packages or optional groups; unknown names are errors.
 
 Output is one line per action: `+` create, `~` relink or migrate, `-` prune, `!` conflict.
 
