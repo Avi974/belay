@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.1.0 (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* derive layout from package folders and shared dirs
+
+### Features
+
+* **apply:** execute plans without touching conflicts ([8054366](https://github.com/sfrieds3/belay/commit/8054366b25d311d78250ea009ea099d962e3a418))
+* **cli:** add --with groups and local config ([65a9541](https://github.com/sfrieds3/belay/commit/65a9541d44b57bd8d6293d9267ee6a35e290fe13))
+* **cli:** add belay command with check, profiles, and only ([11c52dd](https://github.com/sfrieds3/belay/commit/11c52ddafc6c68f15532878646595b7ccd6b787c))
+* derive layout from package folders and shared dirs ([075df18](https://github.com/sfrieds3/belay/commit/075df18685806832208a090667ce72020066612a))
+* **links:** deploy explicit config links ([7d940b3](https://github.com/sfrieds3/belay/commit/7d940b35338ee1ec3b0134598cf42a4880c3a377))
+* **manifest:** parse and validate belay.toml ([d4cab6b](https://github.com/sfrieds3/belay/commit/d4cab6b34f4e18d78e75b5c35c20073f7b4e997e))
+* **manifest:** replace personal dir with optional groups ([4e4d11c](https://github.com/sfrieds3/belay/commit/4e4d11c55b3c2bdcc0f81a5a570a05ad18e458b4))
+* **plan:** compute link, files, migration, and prune actions ([b2b62e7](https://github.com/sfrieds3/belay/commit/b2b62e7d9379798079f9be27aed7d3c59b329f10))
+
+
+### Bug Fixes
+
+* **plan:** keep whole-directory links when they contain junk ([b57d925](https://github.com/sfrieds3/belay/commit/b57d9254900bd94d87b2ce97091af64a1966e440))
+* **plan:** protect links owned by unselected groups when pruning ([70d200d](https://github.com/sfrieds3/belay/commit/70d200ddae121dce88f94fbee60c24c834d4e260))
