@@ -232,6 +232,19 @@ dir = "local-personal"
 	}
 }
 
+func TestLocalConfigHomeFallback(t *testing.T) {
+	repo, home := setupCLI(t)
+	fakeHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", fakeHome)
+	write(t, filepath.Join(fakeHome, ".config", "belay", "config.toml"), "[optional.work]\ndir = \"local-personal\"\n")
+	write(t, filepath.Join(repo, "local-personal", "mine3", "dot-config", "mine3", "x"), "x")
+	code, out, _ := exec(t, "-C", repo, "--home", home, "-n", "-w", "work")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine3") || strings.Contains(out, "+ ~/.config/mine2") {
+		t.Fatalf("home fallback = %d %q", code, out)
+	}
+}
+
 func TestLocalRepoKey(t *testing.T) {
 	repo, home := setupCLI(t)
 	unrelated := t.TempDir()
