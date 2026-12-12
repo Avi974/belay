@@ -116,6 +116,34 @@ func TestExitCodes(t *testing.T) {
 	}
 }
 
+func TestColorFlag(t *testing.T) {
+	repo, home := setupCLI(t)
+	common := []string{"-C", repo, "--home", home, "-n"}
+
+	// auto in a buffer (not a terminal) is plain.
+	code, out, _ := exec(t, common...)
+	if code != 1 || strings.Contains(out, "\x1b[") {
+		t.Fatalf("auto color in a pipe = %d %q", code, out)
+	}
+
+	// always emits ANSI, and the create marker is green.
+	code, out, _ = exec(t, append(common, "--color", "always")...)
+	if code != 1 || !strings.Contains(out, "\x1b[32m+\x1b[0m") {
+		t.Fatalf("--color always = %d %q", code, out)
+	}
+
+	// never stays plain.
+	code, out, _ = exec(t, append(common, "--color", "never")...)
+	if code != 1 || strings.Contains(out, "\x1b[") {
+		t.Fatalf("--color never = %d %q", code, out)
+	}
+
+	code, _, stderr := exec(t, append(common, "--color", "sometimes")...)
+	if code != 2 || !strings.Contains(stderr, "invalid --color") {
+		t.Fatalf("invalid --color = %d %q", code, stderr)
+	}
+}
+
 func TestRepoResolution(t *testing.T) {
 	repo, home := setupCLI(t)
 	write(t, filepath.Join(repo, "belay.toml"), "")

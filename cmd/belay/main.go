@@ -43,6 +43,7 @@ Flags:
                            change
       --no-prune           do not remove stale links
   -q, --quiet              only print changes and errors
+      --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
 
 Positional names restrict the run to exactly those packages or groups.
@@ -77,6 +78,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		noPrune     bool
 		quiet       bool
 		showVer     bool
+		color       string
 	)
 	fs.StringVar(&dir, "C", "", "repo root")
 	fs.StringVar(&dir, "dir", "", "repo root")
@@ -90,6 +92,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&noPrune, "no-prune", false, "skip pruning")
 	fs.BoolVar(&quiet, "q", false, "quiet")
 	fs.BoolVar(&quiet, "quiet", false, "quiet")
+	fs.StringVar(&color, "color", string(colorAuto), "color output: auto, always, never")
 	fs.BoolVar(&showVer, "version", false, "print version")
 
 	if err := fs.Parse(args); err != nil {
@@ -102,34 +105,45 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "belay %s\n", version)
 		return 0
 	}
+	mode := colorMode(color)
+	switch mode {
+	case colorAuto, colorAlways, colorNever:
+	default:
+		fmt.Fprintf(stderr, "belay: invalid --color %q (want auto, always, or never)\n", color)
+		return 2
+	}
+	out := newPainter(stdout, mode)
+	errs := newPainter(stderr, mode)
+	fail := func(msg string) { fmt.Fprintln(stderr, errs.red("belay: "+msg)) }
+
 	if home == "" {
 		home = os.Getenv("HOME")
 	}
 	if home == "" {
-		fmt.Fprintln(stderr, "belay: --home is required when $HOME is unset")
+		fail("--home is required when $HOME is unset")
 		return 2
 	}
 	home, err := filepath.Abs(home)
 	if err != nil {
-		fmt.Fprintf(stderr, "belay: %v\n", err)
+		fail(err.Error())
 		return 2
 	}
 	var local *manifest.Config
 	if !noLocal {
 		local, err = manifest.LoadLocal(localConfigPath(localConfig))
 		if err != nil {
-			fmt.Fprintf(stderr, "belay: %v\n", err)
+			fail(err.Error())
 			return 2
 		}
 	}
 	repo, err := resolve(dir, local)
 	if err != nil {
-		fmt.Fprintf(stderr, "belay: %v\n", err)
+		fail(err.Error())
 		return 2
 	}
 	cfg, err := manifest.Load(filepath.Join(repo, "belay.toml"))
 	if err != nil {
-		fmt.Fprintf(stderr, "belay: %v\n", err)
+		fail(err.Error())
 		return 2
 	}
 	cfg.Merge(local)
@@ -141,12 +155,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		NoPrune:  noPrune,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "belay: %v\n", err)
+		fail(err.Error())
 		return 2
 	}
 
 	for _, a := range p.Actions {
-		fmt.Fprintln(stdout, formatAction(a, home))
+		fmt.Fprintln(stdout, formatAction(a, home, out))
 	}
 
 	if check {
@@ -155,12 +169,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		case p.HasChanges():
 			if !quiet {
-				fmt.Fprintln(stdout, "belay: changes pending")
+				fmt.Fprintln(stdout, out.yellow("belay: changes pending"))
 			}
 			return 1
 		default:
 			if !quiet {
-				fmt.Fprintln(stdout, "belay: in sync")
+				fmt.Fprintln(stdout, out.green("belay: in sync"))
 			}
 			return 0
 		}
@@ -168,11 +182,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	res := apply.Run(p.Actions, repo)
 	for _, err := range res.Errors {
-		fmt.Fprintf(stderr, "belay: %v\n", err)
+		fmt.Fprintln(stderr, errs.red("belay: "+err.Error()))
 	}
 	if !quiet {
-		fmt.Fprintf(stdout, "belay: %d applied, %d conflicts, %d errors\n",
-			res.Applied, res.Conflicts, len(res.Errors))
+		fmt.Fprintf(stdout, "belay: %s applied, %s conflicts, %s errors\n",
+			out.count(res.Applied, sgrGreen), out.count(res.Conflicts, sgrRed), out.count(len(res.Errors), sgrRed))
 	}
 	if len(res.Errors) > 0 || res.Conflicts > 0 {
 		return 2
@@ -244,23 +258,26 @@ func exists(path string) bool {
 	return err == nil
 }
 
-func formatAction(a plan.Action, home string) string {
+func formatAction(a plan.Action, home string, p painter) string {
 	target := plan.Abbrev(a.Target, home)
+	var symbol string
 	switch a.Type {
 	case plan.Create:
-		return "+ " + target
-	case plan.Relink:
-		return "~ " + target
-	case plan.Migrate:
-		return "~ " + target + " (" + a.Detail + ")"
-	case plan.Replace:
-		return "~ " + target + " (" + a.Detail + ")"
+		symbol = "+"
+	case plan.Relink, plan.Migrate, plan.Replace:
+		symbol = "~"
 	case plan.Prune:
-		return "- " + target
+		symbol = "-"
 	case plan.Conflict:
-		return "! " + target + " (" + a.Detail + ")"
+		symbol = "!"
 	case plan.Missing:
-		return "? " + target + " (" + a.Detail + ")"
+		symbol = "?"
+	default:
+		symbol = string(a.Type)
 	}
-	return string(a.Type) + " " + target
+	line := p.marker(symbol) + " " + target
+	if a.Detail != "" {
+		line += " " + p.dim("("+a.Detail+")")
+	}
+	return line
 }

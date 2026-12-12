@@ -81,12 +81,13 @@ belay [flags] [PACKAGE|GROUP...]
                            change
       --no-prune           do not remove stale links
   -q, --quiet              only print changes and errors
+      --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
 ```
 
 Positional names restrict the run to exactly those packages or optional groups; unknown names are errors.
 
-Output is one line per action: `+` create, `~` relink or migrate, `-` prune, `!` conflict, `?` missing source (no-op).
+Output is one line per action: `+` create, `~` relink or migrate, `-` prune, `!` conflict, `?` missing source (no-op). On a terminal the markers are colored (green create, yellow relink, magenta prune, red conflict, dim missing) and the detail in parentheses is dimmed; `--color always` or `never` overrides the detection, and `NO_COLOR` or `TERM=dumb` disables auto color.
 
 Exit codes: `0` ok or in sync, `1` changes pending (`--check` only), `2` conflicts or errors.
 
