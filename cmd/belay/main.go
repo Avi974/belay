@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sfrieds3/belay/internal/apply"
 	"github.com/sfrieds3/belay/internal/manifest"
@@ -23,22 +24,41 @@ const usageText = `belay links a dotfiles repo into place.
 Each top-level directory with a dot-* entry is a package; dot-* entries deploy
 into home with dot- renamed to . at every depth. Directories shared by two or
 more packages become real directories, everything else is linked whole.
+Optional groups (config [optional.NAME]) hold packages one level down and
+deploy only when selected.
 
 Usage:
-  belay [flags] [PACKAGE...]
+  belay [flags] [PACKAGE|GROUP...]
 
 Flags:
-  -C, --dir DIR       repo root (default: the belay.toml or git root found
-                      by walking up from the current directory)
-      --home DIR      target home (default: $HOME)
-  -P, --personal      also deploy personal packages
-  -n, --check         dry run: print the plan; exit 1 if anything would change
-      --no-prune      do not remove stale links
-  -q, --quiet         only print changes and errors
-      --version       print the version
+  -C, --dir DIR            repo root (default: the belay.toml or git root
+                           found by walking up, else the local repo key)
+      --home DIR           target home (default: $HOME)
+  -w, --with GROUP         deploy an optional group (repeatable; all = every
+                           group)
+      --local-config FILE  local config (default:
+                           $XDG_CONFIG_HOME/belay/config.toml)
+      --no-local           skip the local config
+  -n, --check              dry run: print the plan; exit 1 if anything would
+                           change
+      --no-prune           do not remove stale links
+  -q, --quiet              only print changes and errors
+      --version            print the version
+
+Positional names restrict the run to exactly those packages or groups.
 
 Exit codes: 0 ok, 1 changes pending (--check), 2 conflicts or errors.
 `
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -48,19 +68,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, usageText) }
 
 	var (
-		dir      string
-		home     string
-		personal bool
-		check    bool
-		noPrune  bool
-		quiet    bool
-		showVer  bool
+		dir         string
+		home        string
+		with        stringList
+		localConfig string
+		noLocal     bool
+		check       bool
+		noPrune     bool
+		quiet       bool
+		showVer     bool
 	)
 	fs.StringVar(&dir, "C", "", "repo root")
 	fs.StringVar(&dir, "dir", "", "repo root")
 	fs.StringVar(&home, "home", "", "target home")
-	fs.BoolVar(&personal, "P", false, "also deploy personal packages")
-	fs.BoolVar(&personal, "personal", false, "also deploy personal packages")
+	fs.Var(&with, "w", "deploy an optional group")
+	fs.Var(&with, "with", "deploy an optional group")
+	fs.StringVar(&localConfig, "local-config", "", "local config file")
+	fs.BoolVar(&noLocal, "no-local", false, "skip the local config")
 	fs.BoolVar(&check, "n", false, "dry run")
 	fs.BoolVar(&check, "check", false, "dry run")
 	fs.BoolVar(&noPrune, "no-prune", false, "skip pruning")
@@ -90,7 +114,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "belay: %v\n", err)
 		return 2
 	}
-	repo, err := resolve(dir)
+	var local *manifest.Config
+	if !noLocal {
+		local, err = manifest.LoadLocal(localConfigPath(localConfig))
+		if err != nil {
+			fmt.Fprintf(stderr, "belay: %v\n", err)
+			return 2
+		}
+	}
+	repo, err := resolve(dir, local)
 	if err != nil {
 		fmt.Fprintf(stderr, "belay: %v\n", err)
 		return 2
@@ -100,10 +132,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "belay: %v\n", err)
 		return 2
 	}
+	cfg.Merge(local)
 	p, err := plan.Build(cfg, plan.Options{
 		RepoRoot: repo,
 		Home:     home,
-		Personal: personal,
+		With:     with,
 		Packages: fs.Args(),
 		NoPrune:  noPrune,
 	})
@@ -147,9 +180,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// localConfigPath returns the local config file: the flag, else
+// $XDG_CONFIG_HOME/belay/config.toml, else $HOME/.config/belay/config.toml.
+// XDG is honored on every platform.
+func localConfigPath(flagValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Join(dir, "belay", "config.toml")
+	}
+	return filepath.Join(os.Getenv("HOME"), ".config", "belay", "config.toml")
+}
+
 // resolve finds the repo root: the flag, else the nearest belay.toml walking
-// up, else the git toplevel, else the current directory.
-func resolve(dir string) (string, error) {
+// up, else the local config repo key, else the git toplevel, else the current
+// directory.
+func resolve(dir string, local *manifest.Config) (string, error) {
 	if dir != "" {
 		return filepath.Abs(dir)
 	}
@@ -160,10 +207,25 @@ func resolve(dir string) (string, error) {
 	if found := walkUp(cwd, func(d string) bool { return exists(filepath.Join(d, "belay.toml")) }); found != "" {
 		return found, nil
 	}
+	if local != nil && local.Repo != "" {
+		return filepath.Abs(expandHome(local.Repo))
+	}
 	if found := walkUp(cwd, func(d string) bool { return exists(filepath.Join(d, ".git")) }); found != "" {
 		return found, nil
 	}
 	return cwd, nil
+}
+
+// expandHome replaces a leading ~ with the user's home directory.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), "/"))
 }
 
 func walkUp(dir string, match func(string) bool) string {

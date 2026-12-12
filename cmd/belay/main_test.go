@@ -8,14 +8,28 @@ import (
 	"testing"
 )
 
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setupCLI makes a repo with default packages (nvim, git) and two optional
+// groups (personal/mine, work/mine2), a home, and an isolated XDG config dir.
 func setupCLI(t *testing.T) (repo, home string) {
 	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
 	repo, home = filepath.Join(root, "repo"), filepath.Join(root, "home")
 	for _, d := range []string{
 		filepath.Join(repo, "nvim", "dot-config", "nvim"),
 		filepath.Join(repo, "git", "dot-config", "git"),
 		filepath.Join(repo, "personal", "mine", "dot-config", "mine"),
+		filepath.Join(repo, "work", "mine2", "dot-config", "mine2"),
 		home,
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -26,12 +40,21 @@ func setupCLI(t *testing.T) (repo, home string) {
 		filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua"):      "vim",
 		filepath.Join(repo, "git", "dot-config", "git", "config"):          "git",
 		filepath.Join(repo, "personal", "mine", "dot-config", "mine", "x"): "mine",
+		filepath.Join(repo, "work", "mine2", "dot-config", "mine2", "x"):   "mine2",
 	} {
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		write(t, path, content)
 	}
+	write(t, filepath.Join(repo, "belay.toml"), "[optional.personal]\n[optional.work]\n")
 	return repo, home
+}
+
+// localConfigPath returns the isolated local config path and writes content to
+// it.
+func localConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "belay", "config.toml")
+	write(t, path, content)
+	return path
 }
 
 func exec(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -95,9 +118,7 @@ func TestExitCodes(t *testing.T) {
 
 func TestRepoResolution(t *testing.T) {
 	repo, home := setupCLI(t)
-	if err := os.WriteFile(filepath.Join(repo, "belay.toml"), []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(repo, "belay.toml"), "")
 	// From a subdirectory, the nearest belay.toml wins.
 	t.Chdir(filepath.Join(repo, "nvim", "dot-config", "nvim"))
 	code, out, _ := exec(t, "--home", home, "-n")
@@ -115,9 +136,7 @@ func TestRepoResolution(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(other, "demo", "dot-config", "demo", "x"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(other, "demo", "dot-config", "demo", "x"), "x")
 	t.Chdir(filepath.Join(other, "demo", "dot-config", "demo"))
 	code, out, _ = exec(t, "--home", home, "-n")
 	if code != 1 || !strings.Contains(out, "+ ~/.config") {
@@ -139,19 +158,120 @@ func TestFlags(t *testing.T) {
 		t.Fatalf("quiet check = %d %q", code, out)
 	}
 
-	// Personal packages only deploy with -P or by name.
-	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "-P")
-	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") {
-		t.Fatalf("-P check = %d %q", code, out)
+	// Optional packages only deploy with -w or by name.
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "-w", "personal")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || strings.Contains(out, "+ ~/.config/mine2") {
+		t.Fatalf("-w personal = %d %q", code, out)
 	}
-	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "mine")
-	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || strings.Contains(out, "+ ~/.config/nvim") {
-		t.Fatalf("positional check = %d %q", code, out)
+	// -w is repeatable.
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "-w", "personal", "-w", "work")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || !strings.Contains(out, "+ ~/.config/mine2") {
+		t.Fatalf("-w personal -w work = %d %q", code, out)
+	}
+	// all means every group.
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "--with", "all")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || !strings.Contains(out, "+ ~/.config/mine2") {
+		t.Fatalf("--with all = %d %q", code, out)
 	}
 
-	// Unknown package is an error.
+	// Positional names restrict the run to exactly those packages or groups.
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "mine")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || strings.Contains(out, "+ ~/.config/nvim") {
+		t.Fatalf("positional package = %d %q", code, out)
+	}
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "personal")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || strings.Contains(out, "+ ~/.config/mine2") {
+		t.Fatalf("positional group = %d %q", code, out)
+	}
+
+	// Unknown names are errors.
 	code, _, stderr := exec(t, "-C", repo, "--home", home, "nope")
-	if code != 2 || !strings.Contains(stderr, "unknown package") {
+	if code != 2 || !strings.Contains(stderr, "unknown package or optional group") {
 		t.Fatalf("unknown package = %d %q", code, stderr)
+	}
+	code, _, stderr = exec(t, "-C", repo, "--home", home, "-w", "nope")
+	if code != 2 || !strings.Contains(stderr, "unknown optional group") {
+		t.Fatalf("unknown group = %d %q", code, stderr)
+	}
+}
+
+func TestLocalConfigMerge(t *testing.T) {
+	repo, home := setupCLI(t)
+	write(t, filepath.Join(repo, "local-personal", "mine3", "dot-config", "mine3", "x"), "mine3")
+	localConfig(t, `
+shared = ["git"]
+
+[optional.personal]
+dir = "local-personal"
+`)
+
+	// shared concatenates and the local group dir wins.
+	code, out, _ := exec(t, "-C", repo, "--home", home, "-n", "-w", "personal")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine3") || strings.Contains(out, "+ ~/.config/mine\n") {
+		t.Fatalf("local merge = %d %q", code, out)
+	}
+	if !strings.Contains(out, "+ ~/.config/git/config") {
+		t.Fatalf("local shared not merged: %q", out)
+	}
+
+	// --no-local ignores the local config.
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "--no-local", "-w", "personal")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine") || strings.Contains(out, "+ ~/.config/mine3") {
+		t.Fatalf("--no-local = %d %q", code, out)
+	}
+	if strings.Contains(out, "+ ~/.config/git/config") {
+		t.Fatalf("--no-local still merged shared: %q", out)
+	}
+
+	// --local-config reads an explicit file instead.
+	custom := filepath.Join(t.TempDir(), "custom.toml")
+	write(t, custom, "[optional.work]\ndir = \"local-personal\"\n")
+	code, out, _ = exec(t, "-C", repo, "--home", home, "-n", "--local-config", custom, "-w", "work")
+	if code != 1 || !strings.Contains(out, "+ ~/.config/mine3") || strings.Contains(out, "+ ~/.config/mine2") {
+		t.Fatalf("--local-config = %d %q", code, out)
+	}
+}
+
+func TestLocalRepoKey(t *testing.T) {
+	repo, home := setupCLI(t)
+	unrelated := t.TempDir()
+	t.Chdir(unrelated)
+
+	localConfig(t, "repo = \""+repo+"\"\n")
+	code, out, _ := exec(t, "--home", home, "-n")
+	if code != 1 || !strings.Contains(out, "+ ~/.config") {
+		t.Fatalf("repo key = %d %q", code, out)
+	}
+
+	// The value may be home-relative.
+	t.Setenv("HOME", filepath.Dir(repo))
+	localConfig(t, "repo = \"~/"+filepath.Base(repo)+"\"\n")
+	code, out, _ = exec(t, "--home", home, "-n")
+	if code != 1 || !strings.Contains(out, "+ ~/.config") {
+		t.Fatalf("repo key with ~ = %d %q", code, out)
+	}
+
+	// --no-local ignores the repo key: the unrelated cwd has no packages.
+	code, out, stderr := exec(t, "--home", home, "-n", "--no-local")
+	if code != 0 || strings.Contains(out, "+ ~/.config") {
+		t.Fatalf("--no-local with repo key = %d %q %q", code, out, stderr)
+	}
+}
+
+func TestLocalConfigUnknownKey(t *testing.T) {
+	repo, home := setupCLI(t)
+	path := localConfig(t, "bogus = 1\n")
+	code, _, stderr := exec(t, "-C", repo, "--home", home, "-n")
+	if code != 2 || !strings.Contains(stderr, path) || !strings.Contains(stderr, "unknown key") {
+		t.Fatalf("unknown local key = %d %q, want the path %s", code, stderr, path)
+	}
+}
+
+func TestLocalRepoKeyNotAllowedInRepoConfig(t *testing.T) {
+	repo, home := setupCLI(t)
+	write(t, filepath.Join(repo, "belay.toml"), "repo = \"~/elsewhere\"\n")
+	code, _, stderr := exec(t, "-C", repo, "--home", home, "-n")
+	if code != 2 || !strings.Contains(stderr, "repo is only allowed in the local config") {
+		t.Fatalf("repo in repo config = %d %q", code, stderr)
 	}
 }
