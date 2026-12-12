@@ -288,3 +288,23 @@ func TestLocalRepoKeyNotAllowedInRepoConfig(t *testing.T) {
 		t.Fatalf("repo in repo config = %d %q", code, stderr)
 	}
 }
+
+func TestConfigLinkMissingSourceCheck(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	repo, home := filepath.Join(root, "repo"), filepath.Join(root, "home")
+	for _, d := range []string{repo, home} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(repo, "belay.toml"), "[links]\n\"~/.gone.conf\" = \"extras/gone.conf\"\n")
+
+	code, out, stderr := exec(t, "-C", repo, "--home", home, "--check")
+	if code != 0 {
+		t.Fatalf("--check with a missing source = %d, want 0 (out=%q stderr=%q)", code, out, stderr)
+	}
+	if !strings.Contains(out, "? ~/.gone.conf (source missing:") {
+		t.Fatalf("missing source not reported: %q", out)
+	}
+}

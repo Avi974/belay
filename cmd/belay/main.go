@@ -259,6 +259,8 @@ func formatAction(a plan.Action, home string) string {
 		return "- " + target
 	case plan.Conflict:
 		return "! " + target + " (" + a.Detail + ")"
+	case plan.Missing:
+		return "? " + target + " (" + a.Detail + ")"
 	}
 	return string(a.Type) + " " + target
 }

@@ -26,6 +26,9 @@ const (
 	Prune ActionType = "prune"
 	// Conflict is a path belay refuses to touch.
 	Conflict ActionType = "conflict"
+	// Missing is a config link whose source does not exist. It changes
+	// nothing and is not an error.
+	Missing ActionType = "missing"
 )
 
 // Action is one planned filesystem change.
@@ -230,6 +233,9 @@ func (p *planner) actions(noPrune bool) ([]Action, error) {
 }
 
 func (p *planner) linkAction(link linkEntry) (*Action, error) {
+	if link.config {
+		return p.configLinkAction(link)
+	}
 	target, source := link.target, link.source
 	if p.underMigrating(target) {
 		return &Action{Type: Create, Target: target, Source: source}, nil
@@ -264,6 +270,43 @@ func (p *planner) linkAction(link linkEntry) (*Action, error) {
 				return &Action{Type: Replace, Target: target, Source: source, Detail: "directory -> link"}, nil
 			}
 		}
+		return &Action{Type: Conflict, Target: target, Detail: "target is a real directory; move it aside"}, nil
+	}
+	return &Action{Type: Conflict, Target: target, Detail: "target exists and is not a symlink"}, nil
+}
+
+// configLinkAction plans one explicit config link. Unlike a package link, a
+// foreign symlink at the target is relinked: the config is the source of truth.
+// A real file or directory is still a conflict.
+func (p *planner) configLinkAction(link linkEntry) (*Action, error) {
+	target, source := link.target, link.source
+	if _, err := os.Lstat(source); err != nil {
+		if os.IsNotExist(err) {
+			return &Action{Type: Missing, Target: target, Source: source, Detail: "source missing: " + Abbrev(source, p.home)}, nil
+		}
+		return nil, err
+	}
+	if p.underMigrating(target) {
+		return &Action{Type: Create, Target: target, Source: source}, nil
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &Action{Type: Create, Target: target, Source: source}, nil
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolved, err := resolveLink(target)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Clean(resolved) == filepath.Clean(source) {
+			return nil, nil
+		}
+		return &Action{Type: Relink, Target: target, Source: source}, nil
+	}
+	if info.IsDir() {
 		return &Action{Type: Conflict, Target: target, Detail: "target is a real directory; move it aside"}, nil
 	}
 	return &Action{Type: Conflict, Target: target, Detail: "target exists and is not a symlink"}, nil

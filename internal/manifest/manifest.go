@@ -4,6 +4,7 @@ package manifest
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -16,6 +17,8 @@ type Group struct {
 	// Dir is the repo-relative directory of the group. Empty means the group
 	// name.
 	Dir string `toml:"dir"`
+	// Links are extra placements deployed with the group: target -> source.
+	Links map[string]string `toml:"links"`
 }
 
 // DirFor returns the repo-relative directory of the group.
@@ -35,6 +38,9 @@ type Config struct {
 	Skip []string `toml:"skip"`
 	// Optional declares optional groups by name.
 	Optional map[string]Group `toml:"optional"`
+	// Links are extra placements always deployed when no positional names
+	// restrict the run: target -> source.
+	Links map[string]string `toml:"links"`
 	// Repo is a local-only repo root used when no belay.toml is found by
 	// walking up from the current directory. It is never part of the repo
 	// config.
@@ -113,10 +119,56 @@ func (c *Config) validate(source string) error {
 			return fmt.Errorf("%s: optional groups %q and %q share directory %q", source, prev, name, dir)
 		}
 		dirs[dir] = name
+		if err := checkLinks(c.Optional[name].Links); err != nil {
+			return fmt.Errorf("%s: optional group %q: %w", source, name, err)
+		}
 	}
 	for _, s := range c.Shared {
 		if s == "" {
 			return fmt.Errorf("%s: empty shared entry", source)
+		}
+	}
+	if err := checkLinks(c.Links); err != nil {
+		return fmt.Errorf("%s: %w", source, err)
+	}
+	return nil
+}
+
+// checkLinks validates a target -> source link table.
+func checkLinks(links map[string]string) error {
+	targets := make([]string, 0, len(links))
+	for target := range links {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	for _, target := range targets {
+		if !strings.HasPrefix(target, "~/") && !filepath.IsAbs(target) {
+			return fmt.Errorf("link target %q must be ~/... or absolute", target)
+		}
+		if target == "~/" {
+			return fmt.Errorf("link target %q must name a path below home", target)
+		}
+		source := links[target]
+		if source == "" {
+			return fmt.Errorf("link %q: empty source", target)
+		}
+		if strings.HasPrefix(source, "~/") || filepath.IsAbs(source) {
+			continue
+		}
+		if err := checkRelPath(source); err != nil {
+			return fmt.Errorf("link %q: %w", target, err)
+		}
+	}
+	return nil
+}
+
+func checkRelPath(path string) error {
+	if path == "." {
+		return fmt.Errorf("must be a repo-relative path, got %q", path)
+	}
+	for _, part := range strings.Split(strings.ReplaceAll(path, "\\", "/"), "/") {
+		if part == ".." {
+			return fmt.Errorf("must be a repo-relative path, got %q", path)
 		}
 	}
 	return nil
@@ -143,14 +195,29 @@ func (c *Config) Merge(local *Config) {
 	}
 	c.Shared = append(c.Shared, local.Shared...)
 	c.Skip = append(c.Skip, local.Skip...)
+	mergeLinks(&c.Links, local.Links)
 	for name, g := range local.Optional {
 		cur := c.Optional[name]
 		if g.Dir != "" {
 			cur.Dir = g.Dir
 		}
+		mergeLinks(&cur.Links, g.Links)
 		if c.Optional == nil {
 			c.Optional = map[string]Group{}
 		}
 		c.Optional[name] = cur
+	}
+}
+
+// mergeLinks folds src onto dst, with src winning on the same target.
+func mergeLinks(dst *map[string]string, src map[string]string) {
+	if len(src) == 0 {
+		return
+	}
+	if *dst == nil {
+		*dst = map[string]string{}
+	}
+	for target, source := range src {
+		(*dst)[target] = source
 	}
 }

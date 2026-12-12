@@ -173,3 +173,70 @@ dir = "extra-dir"
 		t.Fatalf("work dir = %q after merge without dir", got)
 	}
 }
+
+func TestParseLinks(t *testing.T) {
+	m, err := manifest.Parse(`
+[links]
+"~/.tool.conf" = "extras/tool.conf"
+"/etc/demo.conf" = "/srv/demo.conf"
+
+[optional.work.links]
+"~/.work.conf" = "work.conf"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Links["~/.tool.conf"]; got != "extras/tool.conf" {
+		t.Fatalf("top-level link = %q", got)
+	}
+	if got := m.Links["/etc/demo.conf"]; got != "/srv/demo.conf" {
+		t.Fatalf("absolute link = %q", got)
+	}
+	if got := m.Optional["work"].Links["~/.work.conf"]; got != "work.conf" {
+		t.Fatalf("group link = %q", got)
+	}
+}
+
+func TestParseLinkErrors(t *testing.T) {
+	for _, text := range []string{
+		"[links]\n\".tool.conf\" = \"tool.conf\"",    // relative target
+		"[links]\n\"~\" = \"tool.conf\"",             // home itself
+		"[links]\n\"~/.tool.conf\" = \"\"",           // empty source
+		"[links]\n\"~/.tool.conf\" = \"../outside\"", // escaping source
+		"[optional.work.links]\n\"relative\" = \"x\"",
+	} {
+		if _, err := manifest.Parse(text); err == nil {
+			t.Fatalf("expected error for %q", text)
+		}
+	}
+}
+
+func TestMergeLinks(t *testing.T) {
+	repo, err := manifest.Parse(`
+[links]
+"~/.tool.conf" = "repo.conf"
+
+[optional.work.links]
+"~/.work.conf" = "repo-work.conf"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := manifest.ParseLocal(`
+[links]
+"~/.tool.conf" = "local.conf"
+
+[optional.work.links]
+"~/.work.conf" = "local-work.conf"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.Merge(local)
+	if got := repo.Links["~/.tool.conf"]; got != "local.conf" {
+		t.Fatalf("top-level link = %q, want the local override", got)
+	}
+	if got := repo.Optional["work"].Links["~/.work.conf"]; got != "local-work.conf" {
+		t.Fatalf("group link = %q, want the local override", got)
+	}
+}

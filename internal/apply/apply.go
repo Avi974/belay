@@ -38,6 +38,9 @@ func Run(actions []plan.Action, repoRoot string) Result {
 
 func one(a plan.Action, repoRoot string) error {
 	switch a.Type {
+	case plan.Missing:
+		// A missing config link source is reported by the plan, not applied.
+		return nil
 	case plan.Migrate:
 		info, err := os.Lstat(a.Target)
 		if err != nil {
@@ -55,9 +58,9 @@ func one(a plan.Action, repoRoot string) error {
 		if a.Source == "" {
 			return os.MkdirAll(a.Target, 0o755)
 		}
-		return link(a.Target, a.Source, false)
+		return link(a.Target, a.Source, false, repoRoot)
 	case plan.Relink:
-		return link(a.Target, a.Source, true)
+		return link(a.Target, a.Source, true, repoRoot)
 	case plan.Replace:
 		return replace(a.Target, a.Source, repoRoot)
 	case plan.Prune:
@@ -66,7 +69,10 @@ func one(a plan.Action, repoRoot string) error {
 	return fmt.Errorf("unknown action %q", a.Type)
 }
 
-func link(target, source string, replace bool) error {
+// link creates target as a symlink to source. Sources inside the repo are
+// linked relatively so a moved repo keeps working; sources outside it (explicit
+// config links) are linked absolutely.
+func link(target, source string, replace bool, repoRoot string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
@@ -75,11 +81,24 @@ func link(target, source string, replace bool) error {
 			return err
 		}
 	}
-	rel, err := filepath.Rel(filepath.Dir(target), source)
-	if err != nil {
-		return err
+	dest := source
+	if within(source, repoRoot) {
+		rel, err := filepath.Rel(filepath.Dir(target), source)
+		if err != nil {
+			return err
+		}
+		dest = rel
 	}
-	return os.Symlink(rel, target)
+	return os.Symlink(dest, target)
+}
+
+// within reports whether path is root or below it, lexically.
+func within(path, root string) bool {
+	path, root = filepath.Clean(path), filepath.Clean(root)
+	if path == root {
+		return true
+	}
+	return strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
 // replace swaps a directory for one link, but only after re-checking that the
@@ -141,7 +160,7 @@ func replace(target, source, repoRoot string) error {
 	if err := os.Remove(target); err != nil {
 		return err
 	}
-	return link(target, source, false)
+	return link(target, source, false, repoRoot)
 }
 
 // prune removes target only if it is still a symlink pointing into the repo.

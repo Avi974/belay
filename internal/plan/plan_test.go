@@ -555,3 +555,227 @@ func TestNoPrune(t *testing.T) {
 		t.Fatalf("--no-prune still planned changes: %v", names(p, home))
 	}
 }
+
+// buildMerged builds a plan from a repo config and a local config.
+func buildMerged(t *testing.T, repo, home, repoText, localText string, opts ...func(*plan.Options)) *plan.Plan {
+	t.Helper()
+	cfg, err := manifest.Parse(repoText)
+	if err != nil {
+		t.Fatalf("parse repo config: %v", err)
+	}
+	local, err := manifest.ParseLocal(localText)
+	if err != nil {
+		t.Fatalf("parse local config: %v", err)
+	}
+	cfg.Merge(local)
+	o := plan.Options{RepoRoot: repo, Home: home}
+	for _, f := range opts {
+		f(&o)
+	}
+	p, err := plan.Build(cfg, o)
+	if err != nil {
+		t.Fatalf("build plan: %v", err)
+	}
+	return p
+}
+
+func TestConfigLinkCreate(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "extras", "tool.conf"), "x")
+	p := build(t, repo, home, "[links]\n\"~/.tool.conf\" = \"extras/tool.conf\"")
+	want(t, names(p, home), []string{"create ~/.tool.conf"})
+	run(t, p, repo)
+	if got := readlink(t, filepath.Join(home, ".tool.conf")); filepath.IsAbs(got) {
+		t.Fatalf("repo-sourced config link is absolute: %q", got)
+	}
+	if got, want := resolved(t, filepath.Join(home, ".tool.conf")), resolved(t, filepath.Join(repo, "extras", "tool.conf")); got != want {
+		t.Fatalf("link resolves to %s, want %s", got, want)
+	}
+}
+
+func TestConfigLinkAbsoluteSource(t *testing.T) {
+	repo, home := setup(t)
+	ext := filepath.Join(t.TempDir(), "outside.conf")
+	write(t, ext, "x")
+	p := build(t, repo, home, "[links]\n\"~/.outside.conf\" = \""+ext+"\"")
+	want(t, names(p, home), []string{"create ~/.outside.conf"})
+	run(t, p, repo)
+	if got := readlink(t, filepath.Join(home, ".outside.conf")); got != ext {
+		t.Fatalf("outside-repo config link = %q, want the absolute %q", got, ext)
+	}
+}
+
+func TestConfigLinkRelinkForeign(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "extras", "tool.conf"), "x")
+	old := filepath.Join(t.TempDir(), "old.conf")
+	write(t, old, "old")
+	symlink(t, old, filepath.Join(home, ".tool.conf"))
+
+	p := build(t, repo, home, "[links]\n\"~/.tool.conf\" = \"extras/tool.conf\"")
+	want(t, names(p, home), []string{"relink ~/.tool.conf"})
+	run(t, p, repo)
+	if got, want := resolved(t, filepath.Join(home, ".tool.conf")), resolved(t, filepath.Join(repo, "extras", "tool.conf")); got != want {
+		t.Fatalf("link resolves to %s, want %s", got, want)
+	}
+}
+
+func TestConfigLinkConflictReal(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "extras", "tool.conf"), "x")
+	target := filepath.Join(home, ".tool.conf")
+	write(t, target, "keep")
+
+	p := build(t, repo, home, "[links]\n\"~/.tool.conf\" = \"extras/tool.conf\"")
+	if !p.HasConflicts() {
+		t.Fatalf("expected a conflict, got %v", names(p, home))
+	}
+	run(t, p, repo)
+	if data, err := os.ReadFile(target); err != nil || string(data) != "keep" {
+		t.Fatalf("conflicting file changed: %q %v", data, err)
+	}
+}
+
+func TestConfigLinkMissingSource(t *testing.T) {
+	repo, home := setup(t)
+	p := build(t, repo, home, "[links]\n\"~/.tool.conf\" = \"extras/gone.conf\"")
+	want(t, names(p, home), []string{"missing ~/.tool.conf"})
+	if p.HasChanges() || p.HasConflicts() {
+		t.Fatalf("missing source counts as a change or error: %v", names(p, home))
+	}
+	run(t, p, repo)
+	if _, err := os.Lstat(filepath.Join(home, ".tool.conf")); err == nil {
+		t.Fatal("missing source created a link")
+	}
+}
+
+func TestConfigLinkForcesParentReal(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
+	write(t, filepath.Join(repo, "extras", "extra.conf"), "x")
+	p := build(t, repo, home, "[links]\n\"~/.config/a/extra.conf\" = \"extras/extra.conf\"")
+	want(t, names(p, home), []string{
+		"create ~/.config", "create ~/.config/a",
+		"create ~/.config/a/extra.conf", "create ~/.config/a/x",
+	})
+}
+
+func TestGroupConfigLinks(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "work.conf"), "x")
+	cfg := "[optional.work.links]\n\"~/.work.conf\" = \"work.conf\""
+
+	// An unselected group's link is not deployed, but still folds.
+	p := build(t, repo, home, cfg)
+	want(t, names(p, home), nil)
+
+	p = build(t, repo, home, cfg, func(o *plan.Options) { o.With = []string{"work"} })
+	want(t, names(p, home), []string{"create ~/.work.conf"})
+
+	// Naming the group deploys its links; naming a package does not.
+	p = build(t, repo, home, cfg, func(o *plan.Options) { o.Packages = []string{"work"} })
+	want(t, names(p, home), []string{"create ~/.work.conf"})
+	write(t, filepath.Join(repo, "work", "mine", "dot-config", "mine", "x"), "x")
+	p = build(t, repo, home, cfg, func(o *plan.Options) { o.Packages = []string{"mine"} })
+	want(t, names(p, home), []string{"create ~/.config"})
+}
+
+func TestTopLevelLinksOnlyWithoutPositionals(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
+	write(t, filepath.Join(repo, "tool.conf"), "x")
+	cfg := "[links]\n\"~/.tool.conf\" = \"tool.conf\""
+
+	p := build(t, repo, home, cfg)
+	want(t, names(p, home), []string{"create ~/.config", "create ~/.tool.conf"})
+
+	p = build(t, repo, home, cfg, func(o *plan.Options) { o.Packages = []string{"a"} })
+	want(t, names(p, home), []string{"create ~/.config"})
+}
+
+func TestLocalConfigLinkOverride(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "repo.conf"), "repo")
+	write(t, filepath.Join(repo, "local.conf"), "local")
+
+	p := buildMerged(t, repo, home,
+		"[links]\n\"~/.tool.conf\" = \"repo.conf\"",
+		"[links]\n\"~/.tool.conf\" = \"local.conf\"")
+	want(t, names(p, home), []string{"create ~/.tool.conf"})
+	run(t, p, repo)
+	if got, want := resolved(t, filepath.Join(home, ".tool.conf")), resolved(t, filepath.Join(repo, "local.conf")); got != want {
+		t.Fatalf("link resolves to %s, want the local override %s", got, want)
+	}
+}
+
+func TestConfigLinkDuplicateTarget(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a.conf"), "a")
+	write(t, filepath.Join(repo, "b.conf"), "b")
+	cfg, err := manifest.Parse("[links]\n\"~/.tool.conf\" = \"a.conf\"\n\n[optional.work.links]\n\"~/.tool.conf\" = \"b.conf\"\n[optional.work]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
+	if err == nil || !strings.Contains(err.Error(), "links") || !strings.Contains(err.Error(), "optional.work") {
+		t.Fatalf("duplicate target error = %v, want both owners", err)
+	}
+}
+
+func TestConfigLinkDuplicatePackageTarget(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-tool.conf"), "a")
+	write(t, filepath.Join(repo, "b.conf"), "b")
+	cfg, err := manifest.Parse("[links]\n\"~/.tool.conf\" = \"b.conf\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
+	if err == nil || !strings.Contains(err.Error(), "links") || !strings.Contains(err.Error(), "a") {
+		t.Fatalf("duplicate target error = %v, want both owners", err)
+	}
+}
+
+func TestConfigLinkPrune(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "tool.conf"), "x")
+	ext := filepath.Join(t.TempDir(), "outside.conf")
+	write(t, ext, "x")
+	cfg := "[links]\n\"~/.tool.conf\" = \"tool.conf\"\n\"~/.outside.conf\" = \"" + ext + "\""
+
+	p := build(t, repo, home, cfg)
+	run(t, p, repo)
+
+	// Both links are in the full plan: nothing is pruned.
+	p = build(t, repo, home, cfg)
+	if p.HasChanges() || p.HasConflicts() {
+		t.Fatalf("second run is not a no-op: %v", names(p, home))
+	}
+
+	// Dropping the outside link from the config stops managing it: prune never
+	// touches a link that points outside the repo.
+	p = build(t, repo, home, "[links]\n\"~/.tool.conf\" = \"tool.conf\"")
+	if slices.Contains(names(p, home), "prune ~/.outside.conf") {
+		t.Fatalf("outside link pruned: %v", names(p, home))
+	}
+	run(t, p, repo)
+	if _, err := os.Lstat(filepath.Join(home, ".outside.conf")); err != nil {
+		t.Fatalf("outside link removed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".tool.conf")); err != nil {
+		t.Fatalf("repo-sourced config link removed: %v", err)
+	}
+}
+
+func TestConfigLinkIdempotent(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "tool.conf"), "x")
+	ext := filepath.Join(t.TempDir(), "outside.conf")
+	write(t, ext, "x")
+	cfg := "[links]\n\"~/.tool.conf\" = \"tool.conf\"\n\"~/.outside.conf\" = \"" + ext + "\""
+	run(t, build(t, repo, home, cfg), repo)
+	p := build(t, repo, home, cfg)
+	if p.HasChanges() || p.HasConflicts() {
+		t.Fatalf("second run is not a no-op: %v", names(p, home))
+	}
+}

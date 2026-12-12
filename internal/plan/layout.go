@@ -28,6 +28,14 @@ type node struct {
 	isDir  bool
 	pkgs   map[string]bool
 	marker bool // a .belay-shared file sits in the source directory
+	config bool // contributed by a config link, not a package
+}
+
+// configLink is one explicit target -> source placement from the config.
+type configLink struct {
+	target string
+	source string
+	owner  string // "links" or "optional.NAME"
 }
 
 // layout is the fully folded tree for every package, selected or not.
@@ -41,6 +49,7 @@ type layout struct {
 	children map[string][]string // parent target -> child targets
 	real     map[string]bool
 	links    map[string]linkEntry // every placement the full layout makes
+	config   []configLink
 }
 
 type linkEntry struct {
@@ -48,6 +57,16 @@ type linkEntry struct {
 	source string
 	isDir  bool
 	pkg    string
+	config bool
+}
+
+// Config link owners. They share the selection namespace with package names.
+const defaultLinksOwner = "links"
+
+func groupLinksOwner(group string) string { return "optional." + group }
+
+func isConfigOwner(owner string) bool {
+	return owner == defaultLinksOwner || strings.HasPrefix(owner, "optional.")
 }
 
 // discover finds the packages of the repo: top-level non-hidden directories
@@ -162,32 +181,52 @@ func junk(rel string, patterns []string) (bool, error) {
 	return false, nil
 }
 
-func (l *layout) register(target, source string, isDir bool, pkg string) error {
+func (l *layout) register(target, source string, isDir bool, owner string) error {
 	if prev, ok := l.nodes[target]; ok {
 		if prev.isDir != isDir {
 			return fmt.Errorf("target %s is both a file (%s) and a directory (%s)", Abbrev(target, l.home), prev.source, source)
 		}
+		if prev.config != isConfigOwner(owner) {
+			return duplicateTarget(target, otherOwner(prev, owner), owner, l.home)
+		}
 		if !isDir && prev.source != source {
-			return fmt.Errorf("duplicate target %s (from %s and %s)", Abbrev(target, l.home), prev.source, source)
+			return duplicateTarget(target, otherOwner(prev, owner), owner, l.home)
 		}
-		if isDir && prev.source != source && prev.pkgs[pkg] {
-			return fmt.Errorf("duplicate target %s (from %s and %s)", Abbrev(target, l.home), prev.source, source)
+		if isDir && prev.source != source && prev.pkgs[owner] {
+			return duplicateTarget(target, otherOwner(prev, owner), owner, l.home)
 		}
-		prev.pkgs[pkg] = true
+		prev.pkgs[owner] = true
 	} else {
-		l.nodes[target] = &node{target: target, source: source, isDir: isDir, pkgs: map[string]bool{pkg: true}}
+		l.nodes[target] = &node{target: target, source: source, isDir: isDir, pkgs: map[string]bool{owner: true}, config: isConfigOwner(owner)}
 	}
 	for d := filepath.Dir(target); pathWithin(d, l.home); d = filepath.Dir(d) {
 		n, ok := l.nodes[d]
 		if !ok {
 			break
 		}
-		n.pkgs[pkg] = true
+		n.pkgs[owner] = true
 		if d == l.home {
 			break
 		}
 	}
 	return nil
+}
+
+func duplicateTarget(target, a, b, home string) error {
+	return fmt.Errorf("duplicate target %s (from %s and %s)", Abbrev(target, home), a, b)
+}
+
+// otherOwner returns an owner of n that is not owner, for error messages.
+func otherOwner(n *node, owner string) string {
+	for o := range n.pkgs {
+		if o != owner {
+			return o
+		}
+	}
+	for o := range n.pkgs {
+		return o
+	}
+	return "?"
 }
 
 func (l *layout) walk(pkg, source, target string) error {
@@ -224,6 +263,65 @@ func (l *layout) walk(pkg, source, target string) error {
 	return l.register(target, source, false, pkg)
 }
 
+// resolveConfigLinks expands the config link tables into absolute targets and
+// sources. A ~ path is relative to the target home, and a source that is not
+// ~-prefixed or absolute is relative to the repo.
+func (l *layout) resolveConfigLinks(cfg *manifest.Config) ([]configLink, error) {
+	var out []configLink
+	add := func(owner string, links map[string]string) error {
+		targets := make([]string, 0, len(links))
+		for target := range links {
+			targets = append(targets, target)
+		}
+		sort.Strings(targets)
+		for _, target := range targets {
+			resolvedTarget := expandConfigPath(target, l.home)
+			resolvedSource := expandConfigPath(links[target], l.home)
+			if !filepath.IsAbs(resolvedSource) {
+				resolvedSource = filepath.Join(l.repo, resolvedSource)
+			}
+			out = append(out, configLink{
+				target: filepath.Clean(resolvedTarget),
+				source: filepath.Clean(resolvedSource),
+				owner:  owner,
+			})
+		}
+		return nil
+	}
+	if err := add(defaultLinksOwner, cfg.Links); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(cfg.Optional))
+	for name := range cfg.Optional {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := add(groupLinksOwner(name), cfg.Optional[name].Links); err != nil {
+			return nil, err
+		}
+	}
+	seen := map[string]string{}
+	for _, cl := range out {
+		if prev, ok := seen[cl.target]; ok {
+			return nil, duplicateTarget(cl.target, prev, cl.owner, l.home)
+		}
+		seen[cl.target] = cl.owner
+	}
+	return out, nil
+}
+
+// expandConfigPath replaces a leading ~ with home.
+func expandConfigPath(path, home string) string {
+	if path == "~" {
+		return home
+	}
+	if strings.HasPrefix(path, "~/") {
+		return filepath.Join(home, strings.TrimPrefix(path, "~/"))
+	}
+	return path
+}
+
 // buildLayout maps every package into home and folds the result.
 func buildLayout(repo, home string, cfg *manifest.Config) (*layout, error) {
 	pkgs, err := discover(repo, cfg.Optional)
@@ -256,6 +354,21 @@ func buildLayout(repo, home string, cfg *manifest.Config) (*layout, error) {
 			if err := l.walk(pkg.Name, filepath.Join(pkg.Dir, e.Name()), filepath.Join(home, mapName(e.Name()))); err != nil {
 				return nil, err
 			}
+		}
+	}
+	config, err := l.resolveConfigLinks(cfg)
+	if err != nil {
+		return nil, err
+	}
+	l.config = config
+	for _, cl := range config {
+		info, err := os.Lstat(cl.source)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		isDir := err == nil && info.IsDir()
+		if err := l.register(cl.target, cl.source, isDir, cl.owner); err != nil {
+			return nil, err
 		}
 	}
 	for target := range l.nodes {
@@ -326,6 +439,17 @@ func (l *layout) decideReal(cfg *manifest.Config) error {
 			}
 		}
 	}
+	// Config links force every ancestor of their target real, so a link is
+	// never buried inside a whole-directory package link. All groups count,
+	// selected or not.
+	for _, cl := range l.config {
+		for d := filepath.Dir(cl.target); pathWithin(d, l.home); d = filepath.Dir(d) {
+			l.real[d] = true
+			if d == l.home {
+				break
+			}
+		}
+	}
 	// Rule 4: every ancestor of a real directory is real.
 	targets := make([]string, 0, len(l.real))
 	for target := range l.real {
@@ -362,6 +486,11 @@ func (l *layout) place() {
 		}
 	}
 	walk(l.home)
+	// Config links are placements of their own; the walk above may not reach
+	// them when their ancestors are real but hold no package entries.
+	for _, cl := range l.config {
+		l.links[cl.target] = linkEntry{target: cl.target, source: cl.source, pkg: cl.owner, config: true}
+	}
 }
 
 func solePkg(n *node) string {
@@ -378,6 +507,13 @@ func (l *layout) requiredDirs(selected map[string]bool) map[string]bool {
 	for target, link := range l.links {
 		if !selected[link.pkg] {
 			continue
+		}
+		if link.config {
+			// A missing source is reported, not deployed: it must not create
+			// the target's parent directories.
+			if _, err := os.Lstat(link.source); err != nil {
+				continue
+			}
 		}
 		for d := filepath.Dir(target); pathWithin(d, l.home) && d != l.home; d = filepath.Dir(d) {
 			if l.real[d] {
@@ -420,6 +556,7 @@ func (l *layout) selectPackages(names, with []string) (map[string]bool, error) {
 			}
 			if l.groups[name] {
 				l.groupPackages(name, selected)
+				selected[groupLinksOwner(name)] = true
 				continue
 			}
 			return nil, fmt.Errorf("unknown package or optional group %q", name)
@@ -431,6 +568,7 @@ func (l *layout) selectPackages(names, with []string) (map[string]bool, error) {
 			selected[p.Name] = true
 		}
 	}
+	selected[defaultLinksOwner] = true
 	for _, group := range with {
 		if group == "all" {
 			for _, p := range l.pkgs {
@@ -438,12 +576,16 @@ func (l *layout) selectPackages(names, with []string) (map[string]bool, error) {
 					selected[p.Name] = true
 				}
 			}
+			for name := range l.groups {
+				selected[groupLinksOwner(name)] = true
+			}
 			continue
 		}
 		if !l.groups[group] {
 			return nil, fmt.Errorf("unknown optional group %q", group)
 		}
 		l.groupPackages(group, selected)
+		selected[groupLinksOwner(group)] = true
 	}
 	return selected, nil
 }
