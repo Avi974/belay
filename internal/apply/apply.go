@@ -63,6 +63,8 @@ func one(a plan.Action, repoRoot string) error {
 		return link(a.Target, a.Source, true, repoRoot)
 	case plan.Replace:
 		return replace(a.Target, a.Source, repoRoot)
+	case plan.Adopt:
+		return adopt(a.Target, a.Source, repoRoot)
 	case plan.Prune:
 		return prune(a.Target, repoRoot)
 	}
@@ -161,6 +163,120 @@ func replace(target, source, repoRoot string) error {
 		return err
 	}
 	return link(target, source, false, repoRoot)
+}
+
+// adopt moves a real target into its source, then links the target to it. A
+// file target replaces the source file; a directory target is merged into the
+// source directory, where the target's version wins on a name collision (the
+// repo copy is versioned and recoverable, the home copy is not). Symlinks are
+// never adopted.
+func adopt(target, source, repoRoot string) error {
+	info, err := os.Lstat(target)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to adopt a symlink")
+	}
+	sourceInfo, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if !sourceInfo.IsDir() || sourceInfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to adopt directory into non-directory %s", source)
+		}
+		if err := checkMerge(target, source); err != nil {
+			return err
+		}
+		if err := merge(target, source); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return err
+		}
+	} else {
+		if sourceInfo.IsDir() {
+			return fmt.Errorf("refusing to adopt file into directory %s", source)
+		}
+		if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
+			return err
+		}
+		if err := os.Rename(target, source); err != nil {
+			return err
+		}
+	}
+	return link(target, source, false, repoRoot)
+}
+
+// checkMerge validates that adopting from into to would not mix a file and a
+// directory at the same path, before anything is moved.
+func checkMerge(from, to string) error {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		src, dst := filepath.Join(from, e.Name()), filepath.Join(to, e.Name())
+		si, err := os.Lstat(src)
+		if err != nil {
+			return err
+		}
+		di, err := os.Lstat(dst)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		if si.IsDir() != di.IsDir() {
+			return fmt.Errorf("refusing to adopt: %s is a %s but %s is a %s", src, entryKind(si), dst, entryKind(di))
+		}
+		if si.IsDir() && si.Mode()&os.ModeSymlink == 0 {
+			if err := checkMerge(src, dst); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// merge moves every entry of from into to, recursing where both are real
+// directories and replacing the destination otherwise.
+func merge(from, to string) error {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		src, dst := filepath.Join(from, e.Name()), filepath.Join(to, e.Name())
+		di, err := os.Lstat(dst)
+		if err == nil && di.IsDir() && di.Mode()&os.ModeSymlink == 0 {
+			if err := merge(src, dst); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// entryKind names a file type for error messages.
+func entryKind(info fs.FileInfo) string {
+	switch {
+	case info.IsDir():
+		return "directory"
+	case info.Mode()&os.ModeSymlink != 0:
+		return "symlink"
+	default:
+		return "file"
+	}
 }
 
 // prune removes target only if it is still a symlink pointing into the repo.

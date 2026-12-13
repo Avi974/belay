@@ -10,6 +10,7 @@ complete -c belay -l local-config -d 'local config file' -r -F
 complete -c belay -l no-local -d 'skip the local config'
 complete -c belay -s n -l check -d 'dry run: print the plan'
 complete -c belay -l no-prune -d 'do not remove stale links'
+complete -c belay -l adopt -d 'adopt existing real files into the repo'
 complete -c belay -s q -l quiet -d 'only print changes and errors'
 complete -c belay -l names -d 'print package and group names'
 complete -c belay -l color -d 'color output' -r -a 'auto always never'

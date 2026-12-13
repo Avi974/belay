@@ -779,3 +779,120 @@ func TestConfigLinkIdempotent(t *testing.T) {
 		t.Fatalf("second run is not a no-op: %v", names(p, home))
 	}
 }
+
+func adoptOpt(o *plan.Options) { o.Adopt = true }
+
+func TestAdoptFile(t *testing.T) {
+	repo, home := setup(t)
+	source := filepath.Join(repo, "git", "dot-gitconfig")
+	write(t, source, "repo")
+	target := filepath.Join(home, ".gitconfig")
+	write(t, target, "home")
+
+	// Without --adopt the real file stays a conflict.
+	p := build(t, repo, home, "")
+	want(t, names(p, home), []string{"conflict ~/.gitconfig"})
+
+	p = build(t, repo, home, "", adoptOpt)
+	want(t, names(p, home), []string{"adopt ~/.gitconfig"})
+	run(t, p, repo)
+
+	info, err := os.Lstat(target)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("~/.gitconfig is not a link: %v %v", info, err)
+	}
+	if got, want := resolved(t, target), resolved(t, source); got != want {
+		t.Fatalf("link resolves to %s, want %s", got, want)
+	}
+	if data, err := os.ReadFile(source); err != nil || string(data) != "home" {
+		t.Fatalf("repo source = %q %v, want the adopted home content", data, err)
+	}
+
+	// Idempotent afterwards.
+	p = build(t, repo, home, "", adoptOpt)
+	if p.HasChanges() || p.HasConflicts() {
+		t.Fatalf("second run is not a no-op: %v", names(p, home))
+	}
+}
+
+func TestAdoptDir(t *testing.T) {
+	repo, home := setup(t)
+	source := filepath.Join(repo, "nvim", "dot-config")
+	// A colliding file and a repo-only file.
+	write(t, filepath.Join(source, "nvim", "init.lua"), "repo init")
+	write(t, filepath.Join(source, "nvim", "only-repo.lua"), "repo only")
+
+	target := filepath.Join(home, ".config")
+	write(t, filepath.Join(target, "nvim", "init.lua"), "home init")
+	write(t, filepath.Join(target, "extra.conf"), "extra")
+
+	p := build(t, repo, home, "", adoptOpt)
+	want(t, names(p, home), []string{"adopt ~/.config"})
+	run(t, p, repo)
+
+	info, err := os.Lstat(target)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("~/.config is not a link: %v %v", info, err)
+	}
+	// The home copy wins on a collision; repo-only files survive.
+	if data, err := os.ReadFile(filepath.Join(source, "nvim", "init.lua")); err != nil || string(data) != "home init" {
+		t.Fatalf("collision = %q %v, want the adopted home content", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(source, "nvim", "only-repo.lua")); err != nil || string(data) != "repo only" {
+		t.Fatalf("repo-only file = %q %v, want it kept", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(source, "extra.conf")); err != nil || string(data) != "extra" {
+		t.Fatalf("extra file = %q %v, want it adopted", data, err)
+	}
+}
+
+func TestAdoptTypeMismatch(t *testing.T) {
+	repo, home := setup(t)
+	source := filepath.Join(repo, "nvim", "dot-config")
+	write(t, filepath.Join(source, "nvim", "x"), "repo file")
+	target := filepath.Join(home, ".config")
+	write(t, filepath.Join(target, "nvim", "x", "nested"), "home dir")
+
+	p := build(t, repo, home, "", adoptOpt)
+	res := apply.Run(p.Actions, repo)
+	if len(res.Errors) == 0 {
+		t.Fatalf("expected a type-mismatch error, got %v", res)
+	}
+	// Nothing moved: the repo file and the home directory are both intact.
+	if info, err := os.Lstat(filepath.Join(source, "nvim", "x")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("repo source changed: %v %v", info, err)
+	}
+	if info, err := os.Lstat(filepath.Join(target, "nvim", "x")); err != nil || !info.IsDir() {
+		t.Fatalf("home target changed: %v %v", info, err)
+	}
+}
+
+func TestAdoptNeverSymlinks(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "git", "dot-gitconfig"), "repo")
+	target := filepath.Join(home, ".gitconfig")
+	foreign := filepath.Join(t.TempDir(), "foreign")
+	write(t, foreign, "foreign")
+	symlink(t, foreign, target)
+
+	p := build(t, repo, home, "", adoptOpt)
+	want(t, names(p, home), []string{"conflict ~/.gitconfig"})
+	res := run(t, p, repo)
+	if res.Conflicts != 1 {
+		t.Fatalf("conflicts = %d, want 1", res.Conflicts)
+	}
+	if got := resolved(t, target); got != resolved(t, foreign) {
+		t.Fatalf("foreign link changed to %s", got)
+	}
+	if data, err := os.ReadFile(foreign); err != nil || string(data) != "foreign" {
+		t.Fatalf("foreign source changed: %q %v", data, err)
+	}
+
+	// One of our links at the wrong place is still relinked, not adopted.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, filepath.Join(repo, "other"), target)
+	p = build(t, repo, home, "", adoptOpt)
+	want(t, names(p, home), []string{"relink ~/.gitconfig"})
+}

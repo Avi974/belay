@@ -11,7 +11,7 @@ _belay() {
   local -a names flags
   names=(${(f)"$(belay --names 2>/dev/null)"})
   flags=(
-    --dir --home --with --local-config --no-local --check --no-prune
+    --dir --home --with --local-config --no-local --check --no-prune --adopt
     --quiet --names --color --version --help
   )
 

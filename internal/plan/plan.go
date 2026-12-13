@@ -22,6 +22,9 @@ const (
 	Migrate ActionType = "migrate"
 	// Replace replaces a real directory holding only our matching links with one link.
 	Replace ActionType = "replace"
+	// Adopt moves an existing real file or directory into the link source,
+	// then creates the link.
+	Adopt ActionType = "adopt"
 	// Prune removes one of our symlinks that is dangling or no longer planned.
 	Prune ActionType = "prune"
 	// Conflict is a path belay refuses to touch.
@@ -42,7 +45,7 @@ type Action struct {
 // Changed reports whether applying the action modifies the filesystem.
 func (a Action) Changed() bool {
 	switch a.Type {
-	case Create, Relink, Migrate, Replace, Prune:
+	case Create, Relink, Migrate, Replace, Adopt, Prune:
 		return true
 	}
 	return false
@@ -60,6 +63,9 @@ type Options struct {
 	// Packages restricts the run to the named packages or optional groups.
 	Packages []string
 	NoPrune  bool
+	// Adopt moves existing real files and directories into their link
+	// sources instead of reporting a conflict.
+	Adopt bool
 }
 
 // Plan is an ordered set of actions.
@@ -145,6 +151,8 @@ func Build(cfg *manifest.Config, opts Options) (*Plan, error) {
 		migrating: map[string]bool{},
 		blocked:   map[string]bool{},
 		replacing: map[string]bool{},
+		adopting:  map[string]bool{},
+		adopt:     opts.Adopt,
 		skipPrune: map[string]bool{},
 	}
 	actions, err := p.actions(opts.NoPrune)
@@ -164,6 +172,8 @@ type planner struct {
 	migrating map[string]bool
 	blocked   map[string]bool
 	replacing map[string]bool
+	adopting  map[string]bool
+	adopt     bool
 	skipPrune map[string]bool
 }
 
@@ -229,8 +239,11 @@ func (p *planner) actions(noPrune bool) ([]Action, error) {
 			return nil, err
 		}
 		if a != nil {
-			if a.Type == Replace {
+			switch a.Type {
+			case Replace:
 				p.replacing[a.Target] = true
+			case Adopt:
+				p.adopting[a.Target] = true
 			}
 			linkActions = append(linkActions, *a)
 		}
@@ -291,8 +304,14 @@ func (p *planner) linkAction(link linkEntry) (*Action, error) {
 			if ok {
 				return &Action{Type: Replace, Target: target, Source: source, Detail: "directory -> link"}, nil
 			}
+			if p.adopt {
+				return &Action{Type: Adopt, Target: target, Source: source, Detail: "merge target contents into source"}, nil
+			}
 		}
 		return &Action{Type: Conflict, Target: target, Detail: "target is a real directory; move it aside"}, nil
+	}
+	if p.adopt {
+		return &Action{Type: Adopt, Target: target, Source: source, Detail: "move target into source"}, nil
 	}
 	return &Action{Type: Conflict, Target: target, Detail: "target exists and is not a symlink"}, nil
 }
@@ -302,7 +321,8 @@ func (p *planner) linkAction(link linkEntry) (*Action, error) {
 // A real file or directory is still a conflict.
 func (p *planner) configLinkAction(link linkEntry) (*Action, error) {
 	target, source := link.target, link.source
-	if _, err := os.Lstat(source); err != nil {
+	sourceInfo, err := os.Lstat(source)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return &Action{Type: Missing, Target: target, Source: source, Detail: "source missing: " + Abbrev(source, p.home)}, nil
 		}
@@ -329,7 +349,13 @@ func (p *planner) configLinkAction(link linkEntry) (*Action, error) {
 		return &Action{Type: Relink, Target: target, Source: source}, nil
 	}
 	if info.IsDir() {
+		if p.adopt && sourceInfo.IsDir() {
+			return &Action{Type: Adopt, Target: target, Source: source, Detail: "merge target contents into source"}, nil
+		}
 		return &Action{Type: Conflict, Target: target, Detail: "target is a real directory; move it aside"}, nil
+	}
+	if p.adopt && !sourceInfo.IsDir() {
+		return &Action{Type: Adopt, Target: target, Source: source, Detail: "move target into source"}, nil
 	}
 	return &Action{Type: Conflict, Target: target, Detail: "target exists and is not a symlink"}, nil
 }
@@ -404,7 +430,7 @@ func (p *planner) prune() ([]Action, error) {
 	seen := map[string]bool{}
 	var actions []Action
 	for _, root := range sorted {
-		if p.underMigrating(root) || underAny(root, p.replacing) {
+		if p.underMigrating(root) || underAny(root, p.replacing) || underAny(root, p.adopting) {
 			continue
 		}
 		if !isRealDir(root) {
@@ -422,7 +448,7 @@ func (p *planner) prune() ([]Action, error) {
 			if seen[path] {
 				continue
 			}
-			if p.skipPrune[path] || underAny(path, p.replacing) {
+			if p.skipPrune[path] || underAny(path, p.replacing) || underAny(path, p.adopting) {
 				continue
 			}
 			if _, planned := p.planned[path]; planned {

@@ -16,6 +16,7 @@ const (
 	sgrGreen   = "\x1b[32m"
 	sgrYellow  = "\x1b[33m"
 	sgrMagenta = "\x1b[35m"
+	sgrCyan    = "\x1b[36m"
 )
 
 // colorMode is the value of --color.
@@ -62,6 +63,7 @@ func (p painter) boldRed(s string) string {
 }
 func (p painter) yellow(s string) string  { return p.paint(sgrYellow, s) }
 func (p painter) magenta(s string) string { return p.paint(sgrMagenta, s) }
+func (p painter) cyan(s string) string    { return p.paint(sgrCyan, s) }
 
 // count renders n in the given SGR codes, leaving zero plain so a clean run
 // stays quiet.
@@ -86,6 +88,8 @@ func (p painter) marker(symbol string) string {
 		return p.boldRed(symbol)
 	case "?":
 		return p.dim(symbol)
+	case ">":
+		return p.cyan(symbol)
 	}
 	return symbol
 }

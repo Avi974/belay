@@ -336,3 +336,28 @@ func TestConfigLinkMissingSourceCheck(t *testing.T) {
 		t.Fatalf("missing source not reported: %q", out)
 	}
 }
+
+func TestAdoptCheck(t *testing.T) {
+	repo, home := setupCLI(t)
+	target := filepath.Join(home, ".config", "nvim")
+	write(t, filepath.Join(target, "init.lua"), "home")
+	source := filepath.Join(repo, "nvim", "dot-config", "nvim", "init.lua")
+
+	code, out, _ := exec(t, "-C", repo, "--home", home, "--check", "--adopt")
+	if code != 1 {
+		t.Fatalf("--check --adopt = %d, want 1 (out=%q)", code, out)
+	}
+	if !strings.Contains(out, "> ~/.config/nvim") {
+		t.Fatalf("adopt action not printed: %q", out)
+	}
+	// The dry run changed nothing, on either side.
+	if info, err := os.Lstat(target); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("target changed by --check: %v %v", info, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "init.lua")); err != nil || string(data) != "home" {
+		t.Fatalf("target content changed by --check: %q %v", data, err)
+	}
+	if data, err := os.ReadFile(source); err != nil || string(data) != "vim" {
+		t.Fatalf("repo source changed by --check: %q %v", data, err)
+	}
+}

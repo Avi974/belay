@@ -10,7 +10,7 @@ _belay() {
   cur=${COMP_WORDS[COMP_CWORD]}
   prev=${COMP_WORDS[COMP_CWORD-1]}
   names=$(belay --names 2>/dev/null)
-  flags="--dir --home --with --local-config --no-local --check --no-prune --quiet --names --color --version --help"
+  flags="--dir --home --with --local-config --no-local --check --no-prune --adopt --quiet --names --color --version --help"
 
   case $prev in
     -C|--dir|--home) COMPREPLY=($(compgen -d -- "$cur")); return ;;
