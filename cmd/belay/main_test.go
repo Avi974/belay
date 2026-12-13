@@ -44,7 +44,7 @@ func setupCLI(t *testing.T) (repo, home string) {
 	} {
 		write(t, path, content)
 	}
-	write(t, filepath.Join(repo, "belay.toml"), "[optional.personal]\n[optional.work]\n")
+	write(t, filepath.Join(repo, ".belay", "config.toml"), "[optional.personal]\n[optional.work]\n")
 	return repo, home
 }
 
@@ -146,15 +146,15 @@ func TestColorFlag(t *testing.T) {
 
 func TestRepoResolution(t *testing.T) {
 	repo, home := setupCLI(t)
-	write(t, filepath.Join(repo, "belay.toml"), "")
-	// From a subdirectory, the nearest belay.toml wins.
+	write(t, filepath.Join(repo, ".belay", "config.toml"), "")
+	// From a subdirectory, the nearest .belay/config.toml wins.
 	t.Chdir(filepath.Join(repo, "nvim", "dot-config", "nvim"))
 	code, out, _ := exec(t, "--home", home, "-n")
 	if code != 1 || !strings.Contains(out, "+ ~/.config") {
-		t.Fatalf("belay.toml resolution = %d %q", code, out)
+		t.Fatalf(".belay/config.toml resolution = %d %q", code, out)
 	}
 
-	// Without belay.toml, the git toplevel is used.
+	// Without .belay/config.toml, the git toplevel is used.
 	other := t.TempDir()
 	for _, d := range []string{
 		filepath.Join(other, ".git"),
@@ -310,7 +310,7 @@ func TestLocalConfigUnknownKey(t *testing.T) {
 
 func TestLocalRepoKeyNotAllowedInRepoConfig(t *testing.T) {
 	repo, home := setupCLI(t)
-	write(t, filepath.Join(repo, "belay.toml"), "repo = \"~/elsewhere\"\n")
+	write(t, filepath.Join(repo, ".belay", "config.toml"), "repo = \"~/elsewhere\"\n")
 	code, _, stderr := exec(t, "-C", repo, "--home", home, "-n")
 	if code != 2 || !strings.Contains(stderr, "repo is only allowed in the local config") {
 		t.Fatalf("repo in repo config = %d %q", code, stderr)
@@ -326,7 +326,7 @@ func TestConfigLinkMissingSourceCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(t, filepath.Join(repo, "belay.toml"), "[links]\n\"~/.gone.conf\" = \"extras/gone.conf\"\n")
+	write(t, filepath.Join(repo, ".belay", "config.toml"), "[links]\n\"~/.gone.conf\" = \"extras/gone.conf\"\n")
 
 	code, out, stderr := exec(t, "-C", repo, "--home", home, "--check")
 	if code != 0 {

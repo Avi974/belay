@@ -49,7 +49,7 @@ func TestDefaults(t *testing.T) {
 	}
 
 	// A missing file loads the defaults too.
-	m, err = manifest.Load(filepath.Join(t.TempDir(), "belay.toml"))
+	m, err = manifest.Load(filepath.Join(t.TempDir(), manifest.RepoConfigRel))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,5 +238,103 @@ func TestMergeLinks(t *testing.T) {
 	}
 	if got := repo.Optional["work"].Links["~/.work.conf"]; got != "local-work.conf" {
 		t.Fatalf("group link = %q, want the local override", got)
+	}
+}
+
+func TestParseProfiles(t *testing.T) {
+	m, err := manifest.Parse(`[profiles.work]
+with = ["work"]
+packages = ["nvim"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.Profiles["work"]
+	if len(p.With) != 1 || p.With[0] != "work" || len(p.Packages) != 1 || p.Packages[0] != "nvim" {
+		t.Fatalf("profile = %+v", p)
+	}
+}
+
+func TestLocalReposProfilesProjects(t *testing.T) {
+	m, err := manifest.ParseLocal(`repos = ["~/dotfiles", "~/work-dotfiles"]
+profile = "work"
+
+[profiles.work]
+repos = ["~/dotfiles"]
+
+[projects."~/dotfiles"]
+shared = ["ssh"]
+
+[projects."~/dotfiles".links]
+"~/.x" = "x.conf"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Repos) != 2 || m.Profile != "work" {
+		t.Fatalf("repos = %v profile = %q", m.Repos, m.Profile)
+	}
+	if got := m.Profiles["work"].Repos; len(got) != 1 || got[0] != "~/dotfiles" {
+		t.Fatalf("profile repos = %v", got)
+	}
+	home := "/home/u"
+	proj := m.ProjectFor("/home/u/dotfiles", home)
+	if proj == nil || len(proj.Shared) != 1 || proj.Links["~/.x"] != "x.conf" {
+		t.Fatalf("project = %+v", proj)
+	}
+	if got := m.ProjectFor("/home/u/other", home); got != nil {
+		t.Fatalf("project for other repo = %+v", got)
+	}
+}
+
+func TestConfigScopeErrors(t *testing.T) {
+	// These are local-only in the repo config.
+	for _, text := range []string{
+		`repos = ["~/x"]`,
+		`profile = "work"`,
+		`[profiles.work]
+repos = ["~/x"]`,
+		`[projects."~/x"]
+shared = ["a"]`,
+	} {
+		if _, err := manifest.Parse(text); err == nil {
+			t.Errorf("expected an error for %q", text)
+		}
+	}
+	// A project scope cannot set machine-wide keys.
+	for _, text := range []string{
+		`[projects."~/x"]
+repos = ["~/y"]`,
+		`[projects."~/x"]
+profile = "work"`,
+		`[projects."~/x"]
+[projects."~/x".projects."~/y"]
+shared = ["a"]`,
+	} {
+		if _, err := manifest.ParseLocal(text); err == nil {
+			t.Errorf("expected an error for %q", text)
+		}
+	}
+}
+
+func TestMergeIgnoresScoping(t *testing.T) {
+	cfg, err := manifest.Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := manifest.ParseLocal(`repos = ["~/x"]
+profile = "work"
+
+[profiles.work]
+with = ["w"]
+
+[projects."~/x"]
+shared = ["s"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Merge(local)
+	if len(cfg.Repos) != 0 || cfg.Profile != "" || len(cfg.Profiles) != 0 || len(cfg.Projects) != 0 {
+		t.Fatalf("Merge copied scoping keys: %+v", cfg)
 	}
 }

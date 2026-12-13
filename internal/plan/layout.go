@@ -1,5 +1,5 @@
-// Package plan turns a dotfiles repo plus the current filesystem into an
-// ordered list of actions: create, relink, migrate, replace, prune and
+// Package plan turns one or more dotfiles repos plus the current filesystem
+// into an ordered list of actions: create, relink, migrate, replace, prune and
 // conflict.
 package plan
 
@@ -19,6 +19,19 @@ type Package struct {
 	Name  string
 	Dir   string
 	Group string // optional group name; "" is the default group
+	Repo  int    // index into the plan's repo list
+}
+
+// owner identifies who contributed a target: a package, a group's links, or a
+// repo's top-level links. The repo index keeps same-named packages in different
+// repos distinct.
+type owner struct {
+	repo int
+	name string
+}
+
+func (o owner) isConfig() bool {
+	return o.name == defaultLinksOwner || strings.HasPrefix(o.name, "optional.")
 }
 
 // node is one deployed target path contributed by one or more packages.
@@ -26,7 +39,7 @@ type node struct {
 	target string
 	source string
 	isDir  bool
-	pkgs   map[string]bool
+	pkgs   map[owner]bool
 	marker bool // a .belay-shared file sits in the source directory
 	config bool // contributed by a config link, not a package
 }
@@ -35,16 +48,17 @@ type node struct {
 type configLink struct {
 	target string
 	source string
-	owner  string // "links" or "optional.NAME"
+	owner  owner // "links" or "optional.NAME" of one repo
 }
 
-// layout is the fully folded tree for every package, selected or not.
+// layout is the fully folded tree for every package of every repo, selected or
+// not.
 type layout struct {
-	repo     string
+	repos    []string
+	cfgs     []*manifest.Config
 	home     string
-	skip     []string
 	pkgs     []Package
-	groups   map[string]bool
+	groups   []map[string]bool // per repo
 	nodes    map[string]*node
 	children map[string][]string // parent target -> child targets
 	real     map[string]bool
@@ -56,7 +70,7 @@ type linkEntry struct {
 	target string
 	source string
 	isDir  bool
-	pkg    string
+	pkg    owner
 	config bool
 }
 
@@ -64,10 +78,6 @@ type linkEntry struct {
 const defaultLinksOwner = "links"
 
 func groupLinksOwner(group string) string { return "optional." + group }
-
-func isConfigOwner(owner string) bool {
-	return owner == defaultLinksOwner || strings.HasPrefix(owner, "optional.")
-}
 
 // discover finds the packages of the repo: top-level non-hidden directories
 // with at least one dot-* entry (excluding every optional group's directory),
@@ -181,30 +191,30 @@ func junk(rel string, patterns []string) (bool, error) {
 	return false, nil
 }
 
-func (l *layout) register(target, source string, isDir bool, owner string) error {
+func (l *layout) register(target, source string, isDir bool, o owner) error {
 	if prev, ok := l.nodes[target]; ok {
 		if prev.isDir != isDir {
 			return fmt.Errorf("target %s is both a file (%s) and a directory (%s)", Abbrev(target, l.home), prev.source, source)
 		}
-		if prev.config != isConfigOwner(owner) {
-			return duplicateTarget(target, otherOwner(prev, owner), owner, l.home)
+		if prev.config != o.isConfig() {
+			return l.duplicateTarget(target, l.otherOwner(prev, o), o)
 		}
 		if !isDir && prev.source != source {
-			return duplicateTarget(target, otherOwner(prev, owner), owner, l.home)
+			return l.duplicateTarget(target, l.otherOwner(prev, o), o)
 		}
-		if isDir && prev.source != source && prev.pkgs[owner] {
-			return duplicateTarget(target, otherOwner(prev, owner), owner, l.home)
+		if isDir && prev.source != source && prev.pkgs[o] {
+			return l.duplicateTarget(target, l.otherOwner(prev, o), o)
 		}
-		prev.pkgs[owner] = true
+		prev.pkgs[o] = true
 	} else {
-		l.nodes[target] = &node{target: target, source: source, isDir: isDir, pkgs: map[string]bool{owner: true}, config: isConfigOwner(owner)}
+		l.nodes[target] = &node{target: target, source: source, isDir: isDir, pkgs: map[owner]bool{o: true}, config: o.isConfig()}
 	}
 	for d := filepath.Dir(target); pathWithin(d, l.home); d = filepath.Dir(d) {
 		n, ok := l.nodes[d]
 		if !ok {
 			break
 		}
-		n.pkgs[owner] = true
+		n.pkgs[o] = true
 		if d == l.home {
 			break
 		}
@@ -212,30 +222,40 @@ func (l *layout) register(target, source string, isDir bool, owner string) error
 	return nil
 }
 
-func duplicateTarget(target, a, b, home string) error {
-	return fmt.Errorf("duplicate target %s (from %s and %s)", Abbrev(target, home), a, b)
+func (l *layout) duplicateTarget(target string, a, b owner) error {
+	return fmt.Errorf("duplicate target %s (from %s and %s)", Abbrev(target, l.home), l.ownerName(a), l.ownerName(b))
 }
 
-// otherOwner returns an owner of n that is not owner, for error messages.
-func otherOwner(n *node, owner string) string {
-	for o := range n.pkgs {
-		if o != owner {
-			return o
+// ownerName renders an owner for error messages. Single-repo runs keep the bare
+// name; multi-repo runs add the repo.
+func (l *layout) ownerName(o owner) string {
+	if len(l.repos) == 1 {
+		return o.name
+	}
+	return o.name + " in " + Abbrev(l.repos[o.repo], l.home)
+}
+
+// otherOwner returns an owner of n that is not o, for error messages.
+func (l *layout) otherOwner(n *node, o owner) owner {
+	for other := range n.pkgs {
+		if other != o {
+			return other
 		}
 	}
-	for o := range n.pkgs {
-		return o
+	for other := range n.pkgs {
+		return other
 	}
-	return "?"
+	return o
 }
 
-func (l *layout) walk(pkg, source, target string) error {
+func (l *layout) walk(ri int, pkg, source, target string) error {
 	info, err := os.Lstat(source)
 	if err != nil {
 		return err
 	}
+	o := owner{repo: ri, name: pkg}
 	if info.IsDir() {
-		if err := l.register(target, source, true, pkg); err != nil {
+		if err := l.register(target, source, true, o); err != nil {
 			return err
 		}
 		if _, err := os.Lstat(filepath.Join(source, ".belay-shared")); err == nil {
@@ -246,12 +266,12 @@ func (l *layout) walk(pkg, source, target string) error {
 			return err
 		}
 		for _, e := range entries {
-			if skipped, err := junk(e.Name(), l.skip); err != nil {
+			if skipped, err := junk(e.Name(), l.cfgs[ri].Skip); err != nil {
 				return err
 			} else if skipped {
 				continue
 			}
-			if err := l.walk(pkg, filepath.Join(source, e.Name()), filepath.Join(target, mapName(e.Name()))); err != nil {
+			if err := l.walk(ri, pkg, filepath.Join(source, e.Name()), filepath.Join(target, mapName(e.Name()))); err != nil {
 				return err
 			}
 		}
@@ -260,15 +280,15 @@ func (l *layout) walk(pkg, source, target string) error {
 	if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 		return fmt.Errorf("%s: unsupported file type", source)
 	}
-	return l.register(target, source, false, pkg)
+	return l.register(target, source, false, o)
 }
 
-// resolveConfigLinks expands the config link tables into absolute targets and
-// sources. A ~ path is relative to the target home, and a source that is not
-// ~-prefixed or absolute is relative to the repo.
-func (l *layout) resolveConfigLinks(cfg *manifest.Config) ([]configLink, error) {
+// resolveConfigLinks expands one repo's config link tables into absolute
+// targets and sources. A ~ path is relative to the target home, and a source
+// that is not ~-prefixed or absolute is relative to that repo.
+func (l *layout) resolveConfigLinks(ri int, cfg *manifest.Config) ([]configLink, error) {
 	var out []configLink
-	add := func(owner string, links map[string]string) error {
+	add := func(name string, links map[string]string) {
 		targets := make([]string, 0, len(links))
 		for target := range links {
 			targets = append(targets, target)
@@ -278,35 +298,23 @@ func (l *layout) resolveConfigLinks(cfg *manifest.Config) ([]configLink, error) 
 			resolvedTarget := expandConfigPath(target, l.home)
 			resolvedSource := expandConfigPath(links[target], l.home)
 			if !filepath.IsAbs(resolvedSource) {
-				resolvedSource = filepath.Join(l.repo, resolvedSource)
+				resolvedSource = filepath.Join(l.repos[ri], resolvedSource)
 			}
 			out = append(out, configLink{
 				target: filepath.Clean(resolvedTarget),
 				source: filepath.Clean(resolvedSource),
-				owner:  owner,
+				owner:  owner{repo: ri, name: name},
 			})
 		}
-		return nil
 	}
-	if err := add(defaultLinksOwner, cfg.Links); err != nil {
-		return nil, err
-	}
+	add(defaultLinksOwner, cfg.Links)
 	names := make([]string, 0, len(cfg.Optional))
 	for name := range cfg.Optional {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := add(groupLinksOwner(name), cfg.Optional[name].Links); err != nil {
-			return nil, err
-		}
-	}
-	seen := map[string]string{}
-	for _, cl := range out {
-		if prev, ok := seen[cl.target]; ok {
-			return nil, duplicateTarget(cl.target, prev, cl.owner, l.home)
-		}
-		seen[cl.target] = cl.owner
+		add(groupLinksOwner(name), cfg.Optional[name].Links)
 	}
 	return out, nil
 }
@@ -322,46 +330,74 @@ func expandConfigPath(path, home string) string {
 	return path
 }
 
-// buildLayout maps every package into home and folds the result.
-func buildLayout(repo, home string, cfg *manifest.Config) (*layout, error) {
-	pkgs, err := discover(repo, cfg.Optional)
-	if err != nil {
-		return nil, err
-	}
-	groups := make(map[string]bool, len(cfg.Optional))
-	for name := range cfg.Optional {
-		groups[name] = true
-	}
+// RepoSpec is one repo in a plan: its root, its merged config, and the
+// selection requested for it.
+type RepoSpec struct {
+	Root   string
+	Config *manifest.Config
+	// With deploys the named optional groups ("all" is every group).
+	With []string
+	// Packages restricts the run to the named packages or optional groups.
+	Packages []string
+}
+
+// buildLayout maps every package of every repo into home and folds the result
+// across all of them.
+func buildLayout(repos []RepoSpec, home string) (*layout, error) {
 	l := &layout{
-		repo:     repo,
 		home:     home,
-		skip:     cfg.Skip,
-		pkgs:     pkgs,
-		groups:   groups,
 		nodes:    map[string]*node{},
 		children: map[string][]string{},
 		real:     map[string]bool{home: true},
 	}
-	for _, pkg := range pkgs {
-		entries, err := os.ReadDir(pkg.Dir)
+	for ri, rs := range repos {
+		cfg := rs.Config
+		if cfg == nil {
+			cfg = manifest.Default()
+		}
+		l.repos = append(l.repos, rs.Root)
+		l.cfgs = append(l.cfgs, cfg)
+		groups := make(map[string]bool, len(cfg.Optional))
+		for name := range cfg.Optional {
+			groups[name] = true
+		}
+		l.groups = append(l.groups, groups)
+		pkgs, err := discover(rs.Root, cfg.Optional)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", Abbrev(rs.Root, home), err)
+		}
+		for i := range pkgs {
+			pkgs[i].Repo = ri
+		}
+		l.pkgs = append(l.pkgs, pkgs...)
+		for _, pkg := range pkgs {
+			entries, err := os.ReadDir(pkg.Dir)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range entries {
+				if !strings.HasPrefix(e.Name(), "dot-") {
+					continue
+				}
+				if err := l.walk(ri, pkg.Name, filepath.Join(pkg.Dir, e.Name()), filepath.Join(home, mapName(e.Name()))); err != nil {
+					return nil, err
+				}
+			}
+		}
+		config, err := l.resolveConfigLinks(ri, cfg)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range entries {
-			if !strings.HasPrefix(e.Name(), "dot-") {
-				continue
-			}
-			if err := l.walk(pkg.Name, filepath.Join(pkg.Dir, e.Name()), filepath.Join(home, mapName(e.Name()))); err != nil {
-				return nil, err
-			}
+		l.config = append(l.config, config...)
+	}
+	seen := map[string]owner{}
+	for _, cl := range l.config {
+		if prev, ok := seen[cl.target]; ok {
+			return nil, l.duplicateTarget(cl.target, prev, cl.owner)
 		}
+		seen[cl.target] = cl.owner
 	}
-	config, err := l.resolveConfigLinks(cfg)
-	if err != nil {
-		return nil, err
-	}
-	l.config = config
-	for _, cl := range config {
+	for _, cl := range l.config {
 		info, err := os.Lstat(cl.source)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
@@ -377,15 +413,20 @@ func buildLayout(repo, home string, cfg *manifest.Config) (*layout, error) {
 	for parent := range l.children {
 		sort.Strings(l.children[parent])
 	}
-	if err := l.decideReal(cfg); err != nil {
+	if err := l.decideReal(); err != nil {
 		return nil, err
 	}
 	l.place()
 	return l, nil
 }
 
+// configLabel names a repo's config file for error messages.
+func (l *layout) configLabel(ri int) string {
+	return Abbrev(l.repos[ri], l.home) + "/" + manifest.RepoConfigRel
+}
+
 // decideReal applies the folding rules. Home is always real.
-func (l *layout) decideReal(cfg *manifest.Config) error {
+func (l *layout) decideReal() error {
 	// Rule 2: two or more packages in or below a directory.
 	for target, n := range l.nodes {
 		if n.isDir && len(n.pkgs) >= 2 {
@@ -398,31 +439,43 @@ func (l *layout) decideReal(cfg *manifest.Config) error {
 			l.real[target] = true
 		}
 	}
-	// Rule 3b: config shared entries.
-	byName := map[string]bool{}
-	for _, p := range l.pkgs {
-		byName[p.Name] = true
-	}
-	for _, entry := range cfg.Shared {
-		switch {
-		case byName[entry]:
-			for target, n := range l.nodes {
-				if n.isDir && n.pkgs[entry] {
+	// Rule 3b: config shared entries. Entries are global across the run: a
+	// package name may live in any repo, and a path may be planned by any.
+	seenShared := map[string]bool{}
+	for ri, cfg := range l.cfgs {
+		for _, entry := range cfg.Shared {
+			if seenShared[entry] {
+				continue
+			}
+			seenShared[entry] = true
+			switch {
+			case entry == "~" || strings.HasPrefix(entry, "~/"):
+				target := filepath.Join(l.home, strings.TrimPrefix(strings.TrimPrefix(entry, "~"), "/"))
+				if target == l.home {
+					continue // home is always real
+				}
+				if n, ok := l.nodes[target]; ok && n.isDir {
 					l.real[target] = true
+				} else {
+					return fmt.Errorf("%s: shared entry %q matches no package or planned directory", l.configLabel(ri), entry)
+				}
+			default:
+				found := false
+				for target, n := range l.nodes {
+					if !n.isDir {
+						continue
+					}
+					for o := range n.pkgs {
+						if !o.isConfig() && o.name == entry {
+							l.real[target] = true
+							found = true
+						}
+					}
+				}
+				if !found {
+					return fmt.Errorf("%s: shared entry %q matches no package or planned directory", l.configLabel(ri), entry)
 				}
 			}
-		case entry == "~" || strings.HasPrefix(entry, "~/"):
-			target := filepath.Join(l.home, strings.TrimPrefix(strings.TrimPrefix(entry, "~"), "/"))
-			if target == l.home {
-				continue // home is always real
-			}
-			if n, ok := l.nodes[target]; ok && n.isDir {
-				l.real[target] = true
-			} else {
-				return fmt.Errorf("belay.toml: shared entry %q matches no package or planned directory", entry)
-			}
-		default:
-			return fmt.Errorf("belay.toml: shared entry %q matches no package or planned directory", entry)
 		}
 	}
 	// dot- renaming at depth: a whole-directory link would expose the dot-
@@ -493,16 +546,16 @@ func (l *layout) place() {
 	}
 }
 
-func solePkg(n *node) string {
-	for name := range n.pkgs {
-		return name
+func solePkg(n *node) owner {
+	for o := range n.pkgs {
+		return o
 	}
-	return ""
+	return owner{}
 }
 
 // requiredDirs returns the real directories that must exist for the selected
 // links, excluding home itself.
-func (l *layout) requiredDirs(selected map[string]bool) map[string]bool {
+func (l *layout) requiredDirs(selected map[owner]bool) map[string]bool {
 	dirs := map[string]bool{}
 	for target, link := range l.links {
 		if !selected[link.pkg] {
@@ -524,68 +577,105 @@ func (l *layout) requiredDirs(selected map[string]bool) map[string]bool {
 	return dirs
 }
 
-// package returns the package with the given name.
-func (l *layout) findPackage(name string) (Package, bool) {
+// findPackage returns the package with the given name in one repo.
+func (l *layout) findPackage(ri int, name string) (Package, bool) {
 	for _, p := range l.pkgs {
-		if p.Name == name {
+		if p.Repo == ri && p.Name == name {
 			return p, true
 		}
 	}
 	return Package{}, false
 }
 
-// groupPackages adds every package of a group to selected.
-func (l *layout) groupPackages(group string, selected map[string]bool) {
+// groupPackages adds every package of a group in one repo to selected.
+func (l *layout) groupPackages(ri int, group string, selected map[owner]bool) {
 	for _, p := range l.pkgs {
-		if p.Group == group {
-			selected[p.Name] = true
+		if p.Repo == ri && p.Group == group {
+			selected[owner{repo: ri, name: p.Name}] = true
 		}
 	}
 }
 
-// selectPackages resolves the positional names and the --with groups.
-// Positional names (packages or groups) restrict the run to exactly those;
-// otherwise the default group plus every --with group deploys.
-func (l *layout) selectPackages(names, with []string) (map[string]bool, error) {
-	selected := map[string]bool{}
-	if len(names) > 0 {
-		for _, name := range names {
-			if _, ok := l.findPackage(name); ok {
-				selected[name] = true
-				continue
-			}
-			if l.groups[name] {
-				l.groupPackages(name, selected)
-				selected[groupLinksOwner(name)] = true
-				continue
-			}
-			return nil, fmt.Errorf("unknown package or optional group %q", name)
-		}
-		return selected, nil
+// selectPackages resolves each repo's positional names and --with groups.
+// Command-line names and groups are global: they apply to every repo and are
+// an error only when no repo has them. A repo's own RepoSpec selections come
+// from its profile and restrict only that repo; repos without them keep their
+// defaults. Positional names (packages or groups) restrict a repo to exactly
+// those; otherwise the default group plus every --with group deploys.
+func (l *layout) selectPackages(specs []RepoSpec, cliWith, cliNames []string) (map[owner]bool, error) {
+	selected := map[owner]bool{}
+	matchedNames := map[string]bool{}
+	matchedGroups := map[string]bool{}
+	var allNames, allGroups []string
+	allNames = append(allNames, cliNames...)
+	allGroups = append(allGroups, cliWith...)
+	for _, spec := range specs {
+		allNames = append(allNames, spec.Packages...)
+		allGroups = append(allGroups, spec.With...)
 	}
-	for _, p := range l.pkgs {
-		if p.Group == "" {
-			selected[p.Name] = true
+
+	for ri := range l.repos {
+		repoNames := cliNames
+		if len(repoNames) == 0 && ri < len(specs) {
+			repoNames = specs[ri].Packages
 		}
-	}
-	selected[defaultLinksOwner] = true
-	for _, group := range with {
-		if group == "all" {
-			for _, p := range l.pkgs {
-				if p.Group != "" {
-					selected[p.Name] = true
+		if len(repoNames) > 0 {
+			for _, name := range repoNames {
+				if _, ok := l.findPackage(ri, name); ok {
+					selected[owner{repo: ri, name: name}] = true
+					matchedNames[name] = true
+					continue
 				}
-			}
-			for name := range l.groups {
-				selected[groupLinksOwner(name)] = true
+				if l.groups[ri][name] {
+					l.groupPackages(ri, name, selected)
+					selected[owner{repo: ri, name: groupLinksOwner(name)}] = true
+					matchedNames[name] = true
+				}
 			}
 			continue
 		}
-		if !l.groups[group] {
+
+		for _, p := range l.pkgs {
+			if p.Repo == ri && p.Group == "" {
+				selected[owner{repo: ri, name: p.Name}] = true
+			}
+		}
+		selected[owner{repo: ri, name: defaultLinksOwner}] = true
+		groups := cliWith
+		if ri < len(specs) {
+			groups = append(append([]string{}, specs[ri].With...), cliWith...)
+		}
+		for _, group := range groups {
+			if group == "all" {
+				for _, p := range l.pkgs {
+					if p.Repo == ri && p.Group != "" {
+						selected[owner{repo: ri, name: p.Name}] = true
+					}
+				}
+				for name := range l.groups[ri] {
+					selected[owner{repo: ri, name: groupLinksOwner(name)}] = true
+				}
+				matchedGroups[group] = true
+				continue
+			}
+			if !l.groups[ri][group] {
+				continue
+			}
+			l.groupPackages(ri, group, selected)
+			selected[owner{repo: ri, name: groupLinksOwner(group)}] = true
+			matchedGroups[group] = true
+		}
+	}
+
+	for _, name := range allNames {
+		if !matchedNames[name] {
+			return nil, fmt.Errorf("unknown package or optional group %q", name)
+		}
+	}
+	for _, group := range allGroups {
+		if !matchedGroups[group] {
 			return nil, fmt.Errorf("unknown optional group %q", group)
 		}
-		l.groupPackages(group, selected)
-		selected[groupLinksOwner(group)] = true
 	}
 	return selected, nil
 }

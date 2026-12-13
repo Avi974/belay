@@ -11,7 +11,7 @@ _belay() {
   local -a names flags
   names=(${(f)"$(belay --names 2>/dev/null)"})
   flags=(
-    --dir --home --with --local-config --no-local --check --no-prune --adopt
+    --dir --home --with -p --profile --local-config --no-local --check --no-prune --adopt
     --quiet --names --color --version --help
   )
 
@@ -19,6 +19,7 @@ _belay() {
   case ${words[CURRENT-1]} in
     -C|--dir|--home) _directories; return ;;
     -w|--with) _values 'group' $names all; return ;;
+    -p|--profile) return ;;
     --local-config) _files; return ;;
     --color) _values 'when' auto always never; return ;;
   esac

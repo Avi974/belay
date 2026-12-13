@@ -1,4 +1,4 @@
-// Package manifest parses and validates belay.toml and the local config.
+// Package manifest parses .belay/config.toml and the local config.
 package manifest
 
 import (
@@ -10,6 +10,9 @@ import (
 
 	"github.com/BurntSushi/toml"
 )
+
+// RepoConfigRel is the repo config path relative to a repo root.
+const RepoConfigRel = ".belay/config.toml"
 
 // Group is one optional group: a repo-relative directory whose packages are
 // deployed only when the group is selected.
@@ -29,7 +32,19 @@ func (g Group) DirFor(name string) string {
 	return g.Dir
 }
 
-// Config is the optional belay.toml, after merging with the local config.
+// Profile is a named selection. In a repo config it selects packages and
+// groups within that repo; in the local config it may also choose the repos to
+// run.
+type Profile struct {
+	// Repos are default repo roots for the profile (local config only).
+	Repos []string `toml:"repos"`
+	// With deploys optional groups.
+	With []string `toml:"with"`
+	// Packages restricts the run to these packages or groups.
+	Packages []string `toml:"packages"`
+}
+
+// Config is .belay/config.toml or the local config, after merging.
 type Config struct {
 	// Shared lists packages (all their directories become real) or "~/path"
 	// target directories (that directory becomes real).
@@ -41,13 +56,21 @@ type Config struct {
 	// Links are extra placements always deployed when no positional names
 	// restrict the run: target -> source.
 	Links map[string]string `toml:"links"`
-	// Repo is a local-only repo root used when no belay.toml is found by
-	// walking up from the current directory. It is never part of the repo
-	// config.
+	// Profiles are named selections.
+	Profiles map[string]Profile `toml:"profiles"`
+
+	// Repo is a local-only repo root used when no .belay/config.toml is found
+	// by walking up from the current directory. It is superseded by Repos.
 	Repo string `toml:"repo"`
+	// Repos are the default repo roots to run (local config only).
+	Repos []string `toml:"repos"`
+	// Profile is the active profile name (local config only).
+	Profile string `toml:"profile"`
+	// Projects scopes local overrides to one repo root, keyed by path.
+	Projects map[string]*Config `toml:"projects"`
 }
 
-// Default returns the configuration used when there is no belay.toml.
+// Default returns the configuration used when there is no repo config.
 func Default() *Config { return &Config{} }
 
 // Load reads a repo config file. A missing file is not an error: it yields the
@@ -70,7 +93,7 @@ func load(path string, local bool) (*Config, error) {
 }
 
 // Parse decodes and validates repo config text.
-func Parse(text string) (*Config, error) { return parse(text, "belay.toml", false) }
+func Parse(text string) (*Config, error) { return parse(text, RepoConfigRel, false) }
 
 // ParseLocal decodes and validates local config text.
 func ParseLocal(text string) (*Config, error) { return parse(text, "local config", true) }
@@ -88,19 +111,23 @@ func parse(text, source string, local bool) (*Config, error) {
 		}
 		return nil, fmt.Errorf("%s: unknown key %s", source, strings.Join(keys, ", "))
 	}
-	if md.IsDefined("repo") && !local {
-		return nil, fmt.Errorf("%s: repo is only allowed in the local config", source)
+	if !local {
+		for _, key := range []string{"repo", "repos", "profile", "projects"} {
+			if md.IsDefined(key) {
+				return nil, fmt.Errorf("%s: %s is only allowed in the local config", source, key)
+			}
+		}
 	}
-	if err := c.validate(source); err != nil {
+	if err := c.validate(source, local); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
 // Validate checks the structural rules that do not depend on the filesystem.
-func (c *Config) Validate() error { return c.validate("belay.toml") }
+func (c *Config) Validate() error { return c.validate(RepoConfigRel, false) }
 
-func (c *Config) validate(source string) error {
+func (c *Config) validate(source string, local bool) error {
 	names := make([]string, 0, len(c.Optional))
 	for name := range c.Optional {
 		names = append(names, name)
@@ -130,6 +157,61 @@ func (c *Config) validate(source string) error {
 	}
 	if err := checkLinks(c.Links); err != nil {
 		return fmt.Errorf("%s: %w", source, err)
+	}
+	for _, r := range c.Repos {
+		if r == "" {
+			return fmt.Errorf("%s: empty repos entry", source)
+		}
+	}
+	if err := validateProfiles(source, c.Profiles, local); err != nil {
+		return err
+	}
+	for key, p := range c.Projects {
+		if key == "" {
+			return fmt.Errorf("%s: empty projects key", source)
+		}
+		if p == nil {
+			continue
+		}
+		if p.Repo != "" || len(p.Repos) > 0 || p.Profile != "" || len(p.Projects) > 0 || len(p.Profiles) > 0 {
+			return fmt.Errorf("%s: projects[%q] may only set shared, skip, optional, links", source, key)
+		}
+		if err := p.validate(fmt.Sprintf("%s: projects[%q]", source, key), true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateProfiles(source string, profiles map[string]Profile, local bool) error {
+	names := make([]string, 0, len(profiles))
+	for name := range profiles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		p := profiles[name]
+		if name == "" {
+			return fmt.Errorf("%s: profile name must not be empty", source)
+		}
+		if !local && len(p.Repos) > 0 {
+			return fmt.Errorf("%s: profile %q: repos is only allowed in the local config", source, name)
+		}
+		for _, r := range p.Repos {
+			if r == "" {
+				return fmt.Errorf("%s: profile %q: empty repos entry", source, name)
+			}
+		}
+		for _, w := range p.With {
+			if w == "" {
+				return fmt.Errorf("%s: profile %q: empty with entry", source, name)
+			}
+		}
+		for _, pkg := range p.Packages {
+			if pkg == "" {
+				return fmt.Errorf("%s: profile %q: empty packages entry", source, name)
+			}
+		}
 	}
 	return nil
 }
@@ -188,7 +270,7 @@ func checkRelDir(dir string) error {
 
 // Merge folds a local config onto the repo config. shared and skip
 // concatenate; optional groups merge per name, with a local dir winning. The
-// local-only repo key is not merged.
+// local-only keys (repo, repos, profile, projects, profiles) are not merged.
 func (c *Config) Merge(local *Config) {
 	if local == nil {
 		return
@@ -207,6 +289,44 @@ func (c *Config) Merge(local *Config) {
 		}
 		c.Optional[name] = cur
 	}
+}
+
+// ProjectFor returns the local overrides scoped to repo, if any. Keys match
+// after expanding a leading ~ and making both paths absolute.
+func (c *Config) ProjectFor(repo, home string) *Config {
+	if c == nil {
+		return nil
+	}
+	want := NormalizeRepo(repo, home)
+	for key, p := range c.Projects {
+		if NormalizeRepo(key, home) == want {
+			return p
+		}
+	}
+	return nil
+}
+
+// NormalizeRepo expands a leading ~ and returns an absolute, clean path.
+func NormalizeRepo(path, home string) string {
+	path = ExpandHome(path, home)
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return filepath.Clean(path)
+}
+
+// ExpandHome replaces a leading ~ with home.
+func ExpandHome(path, home string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return path
+		}
+	}
+	return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), "/"))
 }
 
 // mergeLinks folds src onto dst, with src winning on the same target.

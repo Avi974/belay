@@ -56,13 +56,16 @@ func (a Action) IsConflict() bool { return a.Type == Conflict }
 
 // Options controls plan construction.
 type Options struct {
-	RepoRoot string
-	Home     string
-	// With deploys the named optional groups ("all" is every group).
-	With []string
-	// Packages restricts the run to the named packages or optional groups.
+	// Repos are the repos to plan together. Targets are folded across all of
+	// them, so they must share one home.
+	Repos []RepoSpec
+	Home  string
+	// With and Packages are command-line selections applied to every repo.
+	// Packages overrides any per-repo profile packages.
+	With     []string
 	Packages []string
-	NoPrune  bool
+	// NoPrune keeps stale links in place.
+	NoPrune bool
 	// Adopt moves existing real files and directories into their link
 	// sources instead of reporting a conflict.
 	Adopt bool
@@ -117,11 +120,22 @@ func Names(repo string, cfg *manifest.Config) ([]string, error) {
 	return names, nil
 }
 
-// Build computes the plan for the selected packages.
-func Build(cfg *manifest.Config, opts Options) (*Plan, error) {
-	repo, err := filepath.Abs(opts.RepoRoot)
-	if err != nil {
-		return nil, err
+// Build computes the plan for the selected packages of every repo.
+func Build(opts Options) (*Plan, error) {
+	if len(opts.Repos) == 0 {
+		return nil, fmt.Errorf("at least one repo is required")
+	}
+	repos := make([]RepoSpec, len(opts.Repos))
+	for i, rs := range opts.Repos {
+		root, err := filepath.Abs(rs.Root)
+		if err != nil {
+			return nil, err
+		}
+		rs.Root = root
+		if rs.Config == nil {
+			rs.Config = manifest.Default()
+		}
+		repos[i] = rs
 	}
 	home := opts.Home
 	if home == "" {
@@ -130,22 +144,22 @@ func Build(cfg *manifest.Config, opts Options) (*Plan, error) {
 	if home == "" {
 		return nil, fmt.Errorf("home directory is required")
 	}
-	home, err = filepath.Abs(home)
+	home, err := filepath.Abs(home)
 	if err != nil {
 		return nil, err
 	}
-	l, err := buildLayout(repo, home, cfg)
+	l, err := buildLayout(repos, home)
 	if err != nil {
 		return nil, err
 	}
-	selected, err := l.selectPackages(opts.Packages, opts.With)
+	selected, err := l.selectPackages(repos, opts.With, opts.Packages)
 	if err != nil {
 		return nil, err
 	}
 	p := &planner{
 		l:         l,
 		home:      home,
-		repo:      repo,
+		repos:     l.repos,
 		selected:  selected,
 		planned:   l.links,
 		migrating: map[string]bool{},
@@ -165,8 +179,8 @@ func Build(cfg *manifest.Config, opts Options) (*Plan, error) {
 type planner struct {
 	l        *layout
 	home     string
-	repo     string
-	selected map[string]bool
+	repos    []string
+	selected map[owner]bool
 
 	planned   map[string]linkEntry
 	migrating map[string]bool
@@ -287,7 +301,7 @@ func (p *planner) linkAction(link linkEntry) (*Action, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !pathWithin(resolved, p.repo) {
+		if !p.owns(resolved) {
 			return &Action{Type: Conflict, Target: target, Detail: "symlink not managed by belay: " + resolved}, nil
 		}
 		if filepath.Clean(resolved) == filepath.Clean(source) {
@@ -415,8 +429,8 @@ func (p *planner) prune() ([]Action, error) {
 		if !n.isDir || !p.l.real[target] {
 			continue
 		}
-		for pkg := range n.pkgs {
-			if p.selected[pkg] {
+		for o := range n.pkgs {
+			if p.selected[o] {
 				roots[target] = true
 				break
 			}
@@ -458,8 +472,8 @@ func (p *planner) prune() ([]Action, error) {
 			if err != nil {
 				continue // vanished or unreadable: leave it
 			}
-			// Foreign links are never touched; only links into the repo are ours.
-			if !pathWithin(resolved, p.repo) {
+			// Foreign links are never touched; only links into a repo are ours.
+			if !p.owns(resolved) {
 				continue
 			}
 			seen[path] = true
@@ -468,6 +482,16 @@ func (p *planner) prune() ([]Action, error) {
 	}
 	sort.Slice(actions, func(i, j int) bool { return actions[i].Target < actions[j].Target })
 	return actions, nil
+}
+
+// owns reports whether path is inside any repo in the plan.
+func (p *planner) owns(path string) bool {
+	for _, root := range p.repos {
+		if pathWithin(path, root) {
+			return true
+		}
+	}
+	return false
 }
 
 // pathWithin reports whether path is root or below it, lexically.
@@ -549,7 +573,7 @@ func (p *planner) inspectDir(path string) (dirStatus, error) {
 		if err != nil {
 			return 0, err
 		}
-		if pathWithin(resolved, p.repo) {
+		if p.owns(resolved) {
 			return dirOurs, nil
 		}
 		return dirForeign, nil

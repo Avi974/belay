@@ -5,7 +5,7 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/sfrieds3/belay?logo=go)](https://go.dev)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-A small Go CLI that links a dotfiles repo into place, replacing GNU Stow. The repo's folder structure decides what gets linked and where: packages are top-level directories, `dot-` entries deploy into home with `dot-` renamed to `.`, and directories shared by two or more packages are created real so each package can keep its own entries there.
+A small Go CLI that links one or more dotfiles repos into place, replacing GNU Stow. The repo's folder structure decides what gets linked and where: packages are top-level directories, `dot-` entries deploy into home with `dot-` renamed to `.`, and directories shared by two or more packages are created real so each package can keep its own entries there.
 
 Why: no manifest of every link, no folding surprises, scoped pruning, relative symlinks that survive moving the repo, and JSON-free, scriptable exit codes.
 
@@ -34,7 +34,7 @@ Optional groups hold packages one level down inside a group directory declared i
 The layout is decided from the repo, across all packages (default and optional groups), never from what already exists in `$HOME`. A target directory is created real, with its contents linked individually, when any of these holds:
 
 - it is home, or an ancestor of a home-level entry (home is always real);
-- entries from two or more packages land in it or below it;
+- entries from two or more packages (from any repo) land in it or below it;
 - it is marked shared: a `.belay-shared` file in the source directory, a `shared` config entry naming the package (every directory in it becomes real, like `stow --no-folding`), or a `shared` entry naming a `~/path` target directory;
 - it is an ancestor of a real directory;
 - it is an ancestor of an explicit config link target (see below);
@@ -44,7 +44,7 @@ Every other directory is linked whole at its highest non-real level, and files w
 
 ## Config
 
-`belay.toml` is optional:
+`.belay/config.toml` at the repo root is optional:
 
 ```toml
 shared = ["ssh", "~/.local/bin"]
@@ -59,15 +59,45 @@ dir = "personal"       # repo-relative, default the group name
 
 [optional.work.links]  # deployed with the group
 "~/.work.conf" = "work.conf"
+
+[profiles.work]        # named selection, applied when the profile is active
+with = ["work"]        # optional groups to deploy
+packages = ["nvim"]    # optional positional restriction
 ```
 
 Link targets are `~/...` or absolute. Sources are `~/...` (relative to the target home), absolute, or repo-relative. The parent directory of every link target is created real, so a link is never buried inside a whole-directory package link, and a config link counts for folding even when its group is not selected. Top-level `[links]` deploy on ordinary runs but not when positional names restrict the run; a group's `links` deploy when that group is selected (by `-w` or by name). A target may belong to only one owner: a duplicate across `[links]`, groups, or packages is an error naming both.
 
-A config link whose source is missing is reported as `? TARGET (source missing: SOURCE)` and changes nothing (not an error, and not a pending change). An existing symlink at the target that points elsewhere is relinked, even a foreign one; a real file or directory is a conflict and is left untouched. Links with a source inside the repo are stored relative, others absolute. Belay is stateless: removing an outside-repo link from the config simply stops managing it (nothing is pruned, since pruning only removes repo-pointing symlinks).
+A config link whose source is missing is reported as `? TARGET (source missing: SOURCE)` and changes nothing (not an error, and not a pending change). An existing symlink at the target that points elsewhere is relinked, even a foreign one; a real file or directory is a conflict and is left untouched. Links with a source inside the repo are stored relative, others absolute. Belay is stateless: removing an outside-repo link from the config simply stops managing it (nothing is pruned, since pruning only removes repo-pointing symlinks; a source inside another repo of the run counts as repo-pointing).
 
 Unknown keys are errors, as is a `shared` entry that names no package and no planned target directory. Built-in junk (`__pycache__/`, `*.pyc`, `.DS_Store`, `.belay-shared`) is always skipped inside deployed trees.
 
-A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.config/belay/config.toml`, on every platform) merges on top of the repo config: `shared` and `skip` concatenate, `[optional.NAME]` merges per name with the local `dir` winning, and `links` (top-level and per group) merge per target with the local source winning. It also accepts `repo = "~/path"`, which is local-only (an error in `belay.toml`) and resolves the repo root when `-C` is absent and no `belay.toml` is found walking up from the current directory. Missing config files are fine; unknown keys are errors that name the file.
+A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.config/belay/config.toml`, on every platform) merges on top of each repo config: `shared` and `skip` concatenate, `[optional.NAME]` merges per name with the local `dir` winning, and `links` (top-level and per group) merge per target with the local source winning. It also holds the machine-wide settings:
+
+```toml
+repos = ["~/dotfiles", "~/code/work-dotfiles"]  # repos to run by default
+profile = "work"                                # active profile
+
+[profiles.work]         # a profile may choose the repos as well
+repos = ["~/dotfiles"]
+
+[projects."~/dotfiles"] # overrides scoped to one repo, merged last
+shared = ["ssh"]
+
+[projects."~/dotfiles".links]
+"~/.local/bin/tdo" = "~/code/tdo/src/bin.mjs"
+```
+
+`repo = "~/path"` is the older single-repo key: it resolves the repo root when `-C` is absent and no `.belay/config.toml` is found walking up. Missing config files are fine; unknown keys are errors that name the file.
+
+## Multiple repos
+
+`repos` (or repeated `-C`) runs several dotfiles repos in one combined plan. They are folded together as a single layout, so two repos can both contribute to `~/.config/nvim`: the directory becomes real and each repo's files are linked inside it. A target still belongs to one owner; two repos claiming the same file is a duplicate-target error naming both.
+
+Ownership is by repo root: a link is belay's when it points into any repo of the run. A run that only knows one repo never prunes another repo's links, and a combined run prunes a link only when no repo in the run still plans it.
+
+Folding covers exactly the repos in the run. Switching repo sets (for example a profile that lists only one of them, or a bare `-C`) can therefore turn a previously folded directory into a real-directory conflict: `~/.config` was made real by A+B, and A alone now wants it as one link. Keep a stable repo set per machine, or check with `belay -n` before switching. Shared entries are also global within the run: a package name in one repo's `shared` makes every same-named package directory real.
+
+Machine-specific links are expected to differ. A `[links]` entry whose source is missing is reported and skipped, and `[projects."PATH"]` can override a target's source per machine without touching the repo config.
 
 ## Adopting existing files
 
@@ -84,11 +114,13 @@ A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.
 belay [flags] [PACKAGE|GROUP...]
 belay completion (zsh|bash|fish)
 
-  -C, --dir DIR            repo root (default: the belay.toml or git root found
-                           by walking up, else the local repo key)
+  -C, --dir DIR            repo root to run (repeatable; default: the repos in
+                           the local config, else the .belay/config.toml or git
+                           root found by walking up)
       --home DIR           target home (default: $HOME)
   -w, --with GROUP         deploy an optional group (repeatable; all = every
                            group)
+  -p, --profile NAME       active profile (default: the local config's profile)
       --local-config FILE  local config (default:
                            $XDG_CONFIG_HOME/belay/config.toml)
       --no-local           skip the local config
@@ -124,11 +156,11 @@ belay completion fish > ~/.config/fish/completions/belay.fish
 
 ## Safety rules
 
-- A link is "ours" only if it is a symlink whose target resolves lexically inside the repo root. Foreign links and real files are conflicts: reported, never touched.
+- A link is "ours" only if it is a symlink whose target resolves lexically inside one of the run's repo roots. Foreign links and real files are conflicts: reported, never touched.
 - Pruning only scans real directories the plan manages (home non-recursively). Only our symlinks that the full plan would not place are removed, so dangling links and links into non-package repo paths go away while other packages' links survive a subset run.
 - An old folded directory symlink where a real directory is now wanted is migrated to a real directory and per-file links.
 - A real directory holding only our matching links (and empty directories) where a whole-directory link is now wanted is replaced by the link; anything else is a conflict.
-- Links are relative when the source is inside the repo, so a moved repo keeps working; config links to outside sources are absolute.
+- Links are relative when the source is inside any repo of the run, so a moved repo keeps working; config links to outside sources are absolute.
 - Runs are idempotent: a second run reports nothing to do.
 
 ## Development

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -56,17 +57,34 @@ func symlink(t *testing.T, target, link string) {
 	}
 }
 
-func build(t *testing.T, repo, home, text string, opts ...func(*plan.Options)) *plan.Plan {
+// buildOpts collects the selection knobs used by the test helpers.
+type buildOpts struct {
+	With     []string
+	Packages []string
+	NoPrune  bool
+	Adopt    bool
+}
+
+func buildPlan(repo, home string, cfg *manifest.Config, opts ...func(*plan.RepoSpec)) (*plan.Plan, error) {
+	spec := plan.RepoSpec{Root: repo, Config: cfg}
+	for _, f := range opts {
+		f(&spec)
+	}
+	return plan.Build(plan.Options{Repos: []plan.RepoSpec{spec}, Home: home})
+}
+
+func build(t *testing.T, repo, home, text string, opts ...func(*buildOpts)) *plan.Plan {
 	t.Helper()
 	cfg, err := manifest.Parse(text)
 	if err != nil {
 		t.Fatalf("parse config: %v", err)
 	}
-	o := plan.Options{RepoRoot: repo, Home: home}
+	o := buildOpts{}
 	for _, f := range opts {
 		f(&o)
 	}
-	p, err := plan.Build(cfg, o)
+	spec := plan.RepoSpec{Root: repo, Config: cfg, With: o.With, Packages: o.Packages}
+	p, err := plan.Build(plan.Options{Repos: []plan.RepoSpec{spec}, Home: home, NoPrune: o.NoPrune, Adopt: o.Adopt})
 	if err != nil {
 		t.Fatalf("build plan: %v", err)
 	}
@@ -81,9 +99,9 @@ func names(p *plan.Plan, home string) []string {
 	return out
 }
 
-func run(t *testing.T, p *plan.Plan, repo string) apply.Result {
+func run(t *testing.T, p *plan.Plan, repos ...string) apply.Result {
 	t.Helper()
-	res := apply.Run(p.Actions, repo)
+	res := apply.Run(p.Actions, repos)
 	if len(res.Errors) > 0 {
 		t.Fatalf("apply errors: %v", res.Errors)
 	}
@@ -229,9 +247,9 @@ func TestFolding(t *testing.T) {
 			for _, d := range tt.dirs {
 				mkdir(t, filepath.Join(repo, d))
 			}
-			var opts []func(*plan.Options)
+			var opts []func(*buildOpts)
 			if len(tt.with) > 0 {
-				opts = append(opts, func(o *plan.Options) { o.With = tt.with })
+				opts = append(opts, func(o *buildOpts) { o.With = tt.with })
 			}
 			p := build(t, repo, home, tt.cfg, opts...)
 			want(t, names(p, home), tt.want)
@@ -255,7 +273,7 @@ func TestOptionalDirConfigurable(t *testing.T) {
 	repo, home := setup(t)
 	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
 	write(t, filepath.Join(repo, "work", "mine", "dot-config", "mine", "y"), "y")
-	p := build(t, repo, home, `[optional.work]`, func(o *plan.Options) { o.With = []string{"work"} })
+	p := build(t, repo, home, `[optional.work]`, func(o *buildOpts) { o.With = []string{"work"} })
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a", "create ~/.config/mine"})
 }
 
@@ -263,18 +281,18 @@ func TestPositionalSelection(t *testing.T) {
 	repo, home := setup(t)
 	write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
 	write(t, filepath.Join(repo, "b", "dot-config", "b", "y"), "y")
-	p := build(t, repo, home, "", func(o *plan.Options) { o.Packages = []string{"a"} })
+	p := build(t, repo, home, "", func(o *buildOpts) { o.Packages = []string{"a"} })
 	// b still counts for folding, but only a is deployed.
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/a"})
 
 	// A package in an optional group selects just that package.
 	write(t, filepath.Join(repo, "personal", "mine", "dot-config", "mine", "z"), "z")
-	p = build(t, repo, home, "[optional.personal]", func(o *plan.Options) { o.Packages = []string{"mine"} })
+	p = build(t, repo, home, "[optional.personal]", func(o *buildOpts) { o.Packages = []string{"mine"} })
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/mine"})
 
 	// A group name selects every package of the group.
 	write(t, filepath.Join(repo, "personal", "other", "dot-config", "other", "w"), "w")
-	p = build(t, repo, home, "[optional.personal]", func(o *plan.Options) { o.Packages = []string{"personal"} })
+	p = build(t, repo, home, "[optional.personal]", func(o *buildOpts) { o.Packages = []string{"personal"} })
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.config/mine", "create ~/.config/other"})
 }
 
@@ -284,7 +302,7 @@ func TestOptionalDirIsNotAPackage(t *testing.T) {
 	// A dot- entry directly in an optional group dir must be ignored.
 	write(t, filepath.Join(repo, "personal", "dot-config", "x"), "x")
 	write(t, filepath.Join(repo, "personal", "mine", "dot-config", "mine", "y"), "y")
-	p := build(t, repo, home, "[optional.personal]", func(o *plan.Options) { o.With = []string{"personal"} })
+	p := build(t, repo, home, "[optional.personal]", func(o *buildOpts) { o.With = []string{"personal"} })
 	var pkgs []string
 	for _, pkg := range p.Packages {
 		pkgs = append(pkgs, pkg.Name)
@@ -300,7 +318,7 @@ func TestGroupNameCollision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
+	_, err = buildPlan(repo, home, cfg)
 	if err == nil || !strings.Contains(err.Error(), "optional group") {
 		t.Fatalf("expected a group name collision, got %v", err)
 	}
@@ -314,7 +332,7 @@ func TestDuplicatePackageAcrossGroups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home}); err == nil {
+	if _, err := buildPlan(repo, home, cfg); err == nil {
 		t.Fatal("expected a duplicate package error")
 	}
 }
@@ -327,7 +345,7 @@ func TestDuplicateTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home}); err == nil {
+	if _, err := buildPlan(repo, home, cfg); err == nil {
 		t.Fatal("expected a duplicate target error")
 	}
 }
@@ -339,7 +357,7 @@ func TestUnknownPackage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home, Packages: []string{"nope"}})
+	_, err = buildPlan(repo, home, cfg, func(s *plan.RepoSpec) { s.Packages = []string{"nope"} })
 	if err == nil {
 		t.Fatal("expected an error for an unknown package")
 	}
@@ -358,7 +376,7 @@ func TestConfigErrors(t *testing.T) {
 			write(t, filepath.Join(repo, "a", "dot-config", "a", "x"), "x")
 			cfg, err := manifest.Parse(tt.cfg)
 			if err == nil {
-				_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
+				_, err = buildPlan(repo, home, cfg)
 			}
 			if err == nil {
 				t.Fatal("expected an error")
@@ -521,7 +539,7 @@ func TestPrunePreservesOtherPackagesWhenSubset(t *testing.T) {
 	p := build(t, repo, home, "")
 	run(t, p, repo)
 
-	p = build(t, repo, home, "", func(o *plan.Options) { o.Packages = []string{"nvim"} })
+	p = build(t, repo, home, "", func(o *buildOpts) { o.Packages = []string{"nvim"} })
 	if slices.Contains(names(p, home), "prune ~/.config/git") {
 		t.Fatalf("other package's link pruned: %v", names(p, home))
 	}
@@ -550,14 +568,14 @@ func TestNoPrune(t *testing.T) {
 	p := build(t, repo, home, `shared = ["nvim"]`)
 	run(t, p, repo)
 	symlink(t, filepath.Join(repo, "nvim", "dot-config", "nvim", "gone.lua"), filepath.Join(home, ".config", "nvim", "gone.lua"))
-	p = build(t, repo, home, `shared = ["nvim"]`, func(o *plan.Options) { o.NoPrune = true })
+	p = build(t, repo, home, `shared = ["nvim"]`, func(o *buildOpts) { o.NoPrune = true })
 	if p.HasChanges() {
 		t.Fatalf("--no-prune still planned changes: %v", names(p, home))
 	}
 }
 
 // buildMerged builds a plan from a repo config and a local config.
-func buildMerged(t *testing.T, repo, home, repoText, localText string, opts ...func(*plan.Options)) *plan.Plan {
+func buildMerged(t *testing.T, repo, home, repoText, localText string, opts ...func(*buildOpts)) *plan.Plan {
 	t.Helper()
 	cfg, err := manifest.Parse(repoText)
 	if err != nil {
@@ -568,11 +586,12 @@ func buildMerged(t *testing.T, repo, home, repoText, localText string, opts ...f
 		t.Fatalf("parse local config: %v", err)
 	}
 	cfg.Merge(local)
-	o := plan.Options{RepoRoot: repo, Home: home}
+	o := buildOpts{}
 	for _, f := range opts {
 		f(&o)
 	}
-	p, err := plan.Build(cfg, o)
+	spec := plan.RepoSpec{Root: repo, Config: cfg, With: o.With, Packages: o.Packages}
+	p, err := plan.Build(plan.Options{Repos: []plan.RepoSpec{spec}, Home: home, NoPrune: o.NoPrune, Adopt: o.Adopt})
 	if err != nil {
 		t.Fatalf("build plan: %v", err)
 	}
@@ -669,14 +688,14 @@ func TestGroupConfigLinks(t *testing.T) {
 	p := build(t, repo, home, cfg)
 	want(t, names(p, home), nil)
 
-	p = build(t, repo, home, cfg, func(o *plan.Options) { o.With = []string{"work"} })
+	p = build(t, repo, home, cfg, func(o *buildOpts) { o.With = []string{"work"} })
 	want(t, names(p, home), []string{"create ~/.work.conf"})
 
 	// Naming the group deploys its links; naming a package does not.
-	p = build(t, repo, home, cfg, func(o *plan.Options) { o.Packages = []string{"work"} })
+	p = build(t, repo, home, cfg, func(o *buildOpts) { o.Packages = []string{"work"} })
 	want(t, names(p, home), []string{"create ~/.work.conf"})
 	write(t, filepath.Join(repo, "work", "mine", "dot-config", "mine", "x"), "x")
-	p = build(t, repo, home, cfg, func(o *plan.Options) { o.Packages = []string{"mine"} })
+	p = build(t, repo, home, cfg, func(o *buildOpts) { o.Packages = []string{"mine"} })
 	want(t, names(p, home), []string{"create ~/.config"})
 }
 
@@ -689,7 +708,7 @@ func TestTopLevelLinksOnlyWithoutPositionals(t *testing.T) {
 	p := build(t, repo, home, cfg)
 	want(t, names(p, home), []string{"create ~/.config", "create ~/.tool.conf"})
 
-	p = build(t, repo, home, cfg, func(o *plan.Options) { o.Packages = []string{"a"} })
+	p = build(t, repo, home, cfg, func(o *buildOpts) { o.Packages = []string{"a"} })
 	want(t, names(p, home), []string{"create ~/.config"})
 }
 
@@ -716,7 +735,7 @@ func TestConfigLinkDuplicateTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
+	_, err = buildPlan(repo, home, cfg)
 	if err == nil || !strings.Contains(err.Error(), "links") || !strings.Contains(err.Error(), "optional.work") {
 		t.Fatalf("duplicate target error = %v, want both owners", err)
 	}
@@ -730,7 +749,7 @@ func TestConfigLinkDuplicatePackageTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = plan.Build(cfg, plan.Options{RepoRoot: repo, Home: home})
+	_, err = buildPlan(repo, home, cfg)
 	if err == nil || !strings.Contains(err.Error(), "links") || !strings.Contains(err.Error(), "a") {
 		t.Fatalf("duplicate target error = %v, want both owners", err)
 	}
@@ -780,7 +799,145 @@ func TestConfigLinkIdempotent(t *testing.T) {
 	}
 }
 
-func adoptOpt(o *plan.Options) { o.Adopt = true }
+// buildRepos builds a plan over several repos, each with its own config text.
+func buildRepos(t *testing.T, home string, repos map[string]string, opts ...func(*plan.RepoSpec)) *plan.Plan {
+	t.Helper()
+	roots := make([]string, 0, len(repos))
+	for root := range repos {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	var specs []plan.RepoSpec
+	for _, root := range roots {
+		cfg, err := manifest.Parse(repos[root])
+		if err != nil {
+			t.Fatalf("parse config for %s: %v", root, err)
+		}
+		spec := plan.RepoSpec{Root: root, Config: cfg}
+		for _, f := range opts {
+			f(&spec)
+		}
+		specs = append(specs, spec)
+	}
+	p, err := plan.Build(plan.Options{Repos: specs, Home: home})
+	if err != nil {
+		t.Fatalf("build plan: %v", err)
+	}
+	return p
+}
+
+func TestMultiRepoFoldsAcrossRepos(t *testing.T) {
+	home := t.TempDir()
+	repoA, repoB := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(repoA, "pa", "dot-config", "common", "a.conf"), "a")
+	write(t, filepath.Join(repoB, "pb", "dot-config", "common", "b.conf"), "b")
+
+	p := buildRepos(t, home, map[string]string{repoA: "", repoB: ""})
+	want(t, names(p, home), []string{
+		"create ~/.config",
+		"create ~/.config/common",
+		"create ~/.config/common/a.conf",
+		"create ~/.config/common/b.conf",
+	})
+}
+
+func TestMultiRepoDuplicateTarget(t *testing.T) {
+	home := t.TempDir()
+	repoA, repoB := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(repoA, "same", "dot-config", "same", "x"), "a")
+	write(t, filepath.Join(repoB, "same", "dot-config", "same", "x"), "b")
+
+	cfgA, _ := manifest.Parse("")
+	cfgB, _ := manifest.Parse("")
+	_, err := plan.Build(plan.Options{Repos: []plan.RepoSpec{
+		{Root: repoA, Config: cfgA},
+		{Root: repoB, Config: cfgB},
+	}, Home: home})
+	if err == nil || !strings.Contains(err.Error(), "duplicate target") {
+		t.Fatalf("expected a duplicate target error, got %v", err)
+	}
+	// Both owners are named, with their repos, since the names collide.
+	if !strings.Contains(err.Error(), "same in") {
+		t.Fatalf("duplicate target error = %v, want the repo-qualified owners", err)
+	}
+}
+
+func TestMultiRepoLinksStayRelative(t *testing.T) {
+	home := t.TempDir()
+	repoA, repoB := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(repoA, "pa", "dot-a", "x"), "a")
+	write(t, filepath.Join(repoB, "pb", "dot-b", "y"), "b")
+
+	p := buildRepos(t, home, map[string]string{repoA: "", repoB: ""})
+	run(t, p, repoA, repoB)
+	for target, want := range map[string]string{
+		filepath.Join(home, ".a"): filepath.Join(repoA, "pa", "dot-a"),
+		filepath.Join(home, ".b"): filepath.Join(repoB, "pb", "dot-b"),
+	} {
+		got := readlink(t, target)
+		if filepath.IsAbs(got) {
+			t.Errorf("readlink %s = %s, want a relative link", target, got)
+		}
+		if resolved := filepath.Join(filepath.Dir(target), got); resolved != want {
+			t.Errorf("readlink %s resolves to %s, want %s", target, resolved, want)
+		}
+	}
+}
+
+func TestMultiRepoPrune(t *testing.T) {
+	home := t.TempDir()
+	repoA, repoB := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(repoA, "pa", "dot-keep", "x"), "a")
+	write(t, filepath.Join(repoB, "pb", "dot-other", "y"), "b")
+
+	// Deploy repo A first.
+	p := buildRepos(t, home, map[string]string{repoA: ""})
+	run(t, p, repoA)
+	stale := filepath.Join(home, ".keep")
+	if _, err := os.Lstat(stale); err != nil {
+		t.Fatalf("repo A link missing: %v", err)
+	}
+
+	// A run that only knows repo B treats A's link as foreign and keeps it.
+	p = buildRepos(t, home, map[string]string{repoB: ""})
+	run(t, p, repoB)
+	if _, err := os.Lstat(stale); err != nil {
+		t.Fatalf("single-repo run pruned another repo's link: %v", err)
+	}
+
+	// Drop repo A's package: a combined run knows both roots and prunes the
+	// stale link.
+	if err := os.RemoveAll(filepath.Join(repoA, "pa")); err != nil {
+		t.Fatal(err)
+	}
+	p = buildRepos(t, home, map[string]string{repoA: "", repoB: ""})
+	run(t, p, repoA, repoB)
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("combined run did not prune the stale link: %v", err)
+	}
+}
+
+func TestMultiRepoSelectionIsPerRepo(t *testing.T) {
+	home := t.TempDir()
+	repoA, repoB := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(repoA, "nvim", "dot-nvimrc"), "a")
+	write(t, filepath.Join(repoA, "other", "dot-other"), "a")
+	write(t, filepath.Join(repoB, "git", "dot-gitconfig"), "b")
+
+	cfgA, _ := manifest.Parse("")
+	cfgB, _ := manifest.Parse("")
+	p, err := plan.Build(plan.Options{Repos: []plan.RepoSpec{
+		{Root: repoA, Config: cfgA, Packages: []string{"nvim"}},
+		{Root: repoB, Config: cfgB},
+	}, Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Repo A is restricted by its profile; repo B keeps its defaults.
+	want(t, names(p, home), []string{"create ~/.gitconfig", "create ~/.nvimrc"})
+}
+
+func adoptOpt(o *buildOpts) { o.Adopt = true }
 
 func TestAdoptFile(t *testing.T) {
 	repo, home := setup(t)
@@ -854,7 +1011,7 @@ func TestAdoptTypeMismatch(t *testing.T) {
 	write(t, filepath.Join(target, "nvim", "x", "nested"), "home dir")
 
 	p := build(t, repo, home, "", adoptOpt)
-	res := apply.Run(p.Actions, repo)
+	res := apply.Run(p.Actions, []string{repo})
 	if len(res.Errors) == 0 {
 		t.Fatalf("expected a type-mismatch error, got %v", res)
 	}
