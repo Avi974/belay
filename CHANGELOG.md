@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/sfrieds3/belay/compare/v0.2.0...v0.3.0) (2026-12-13)
+
+
+### Features
+
+* add --adopt to move existing targets into the repo ([#5](https://github.com/sfrieds3/belay/issues/5)) ([e5aaf0f](https://github.com/sfrieds3/belay/commit/e5aaf0fe7209722f994f3ce44e49422e48ee5199))
+
 ## [0.2.0](https://github.com/sfrieds3/belay/compare/v0.1.0...v0.2.0) (2026-12-12)
 
 
