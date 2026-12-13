@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/sfrieds3/belay/compare/v0.3.0...v0.4.0) (2026-12-13)
+
+
+### Features
+
+* plan multiple repos together with profiles and per-repo config ([#7](https://github.com/sfrieds3/belay/issues/7)) ([d88ad7e](https://github.com/sfrieds3/belay/commit/d88ad7e62d50c6bc3d03da2fc9048e33b0079b1c))
+
 ## [0.3.0](https://github.com/sfrieds3/belay/compare/v0.2.0...v0.3.0) (2026-12-13)
 
 
