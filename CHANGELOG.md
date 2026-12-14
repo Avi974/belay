@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0](https://github.com/sfrieds3/belay/compare/v0.5.1...v0.6.0) (2026-12-14)
+
+
+### Features
+
+* **cli:** add belay unlink for packages and groups ([#42](https://github.com/sfrieds3/belay/issues/42)) ([d2395bf](https://github.com/sfrieds3/belay/commit/d2395bf5674a485abfce99aa50888e7fbecbba95))
+
+
+### Bug Fixes
+
+* **apply:** replace symlinks atomically when relinking ([#41](https://github.com/sfrieds3/belay/issues/41)) ([9d477a7](https://github.com/sfrieds3/belay/commit/9d477a7b74a7728f0b404886f0a196d7f162b591))
+* do not count a missing link source as applied ([#40](https://github.com/sfrieds3/belay/issues/40)) ([cb7a4eb](https://github.com/sfrieds3/belay/commit/cb7a4ebab61a8fcb4d1c2e551ee24e5075c7efe8))
+
 ## [0.5.1](https://github.com/sfrieds3/belay/compare/v0.5.0...v0.5.1) (2026-12-14)
 
 
