@@ -452,6 +452,15 @@ func TestConfigLinkMissingSourceCheck(t *testing.T) {
 	if !strings.Contains(out, "? ~/.gone.conf (source missing:") {
 		t.Fatalf("missing source not reported: %q", out)
 	}
+
+	// Applying the same plan makes no link, so the summary must not count one.
+	code, out, stderr = exec(t, "-C", repo, "--home", home)
+	if code != 0 {
+		t.Fatalf("apply with a missing source = %d, want 0 (out=%q stderr=%q)", code, out, stderr)
+	}
+	if !strings.Contains(out, "belay: 0 applied") {
+		t.Fatalf("missing source counted as applied: %q", out)
+	}
 }
 
 func TestAdoptCheck(t *testing.T) {

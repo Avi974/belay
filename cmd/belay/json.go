@@ -35,7 +35,6 @@ func deployJSON(stdout io.Writer, fail func(string), roots []string, p *plan.Pla
 		Actions: make([]jsonAction, 0, len(p.Actions)),
 		Errors:  []string{},
 	}
-	missing := 0
 	for _, a := range p.Actions {
 		report.Actions = append(report.Actions, jsonAction{Type: a.Type, Target: a.Target, Source: a.Source, Detail: a.Detail})
 		switch {
@@ -43,16 +42,12 @@ func deployJSON(stdout io.Writer, fail func(string), roots []string, p *plan.Pla
 			report.Summary.Changes++
 		case a.IsConflict():
 			report.Summary.Conflicts++
-		case a.Type == plan.Missing:
-			missing++
 		}
 	}
 	if !check {
 		report.Mode = "apply"
 		res := apply.Run(p.Actions, roots)
-		// The text summary counts missing-source no-ops as successful; the
-		// JSON count is for change actions that completed successfully.
-		report.Summary.Applied = res.Applied - missing
+		report.Summary.Applied = res.Applied
 		report.Summary.Errors = len(res.Errors)
 		for _, err := range res.Errors {
 			report.Errors = append(report.Errors, err.Error())
