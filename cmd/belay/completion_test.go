@@ -18,8 +18,10 @@ func TestCompletionScripts(t *testing.T) {
 		if !strings.Contains(out, jsonFlag) {
 			t.Errorf("completion %s missing --json", shell)
 		}
-		if !strings.Contains(out, "belay") || !strings.Contains(out, "--names") || !strings.Contains(out, "status") {
-			t.Errorf("completion %s output looks wrong: %q", shell, out)
+		for _, want := range []string{"belay --names", "belay unlink --names", "status"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("completion %s missing %q", shell, want)
+			}
 		}
 	}
 
@@ -49,7 +51,11 @@ func TestNamesWithoutHome(t *testing.T) {
 	repo, _ := setupCLI(t)
 	t.Setenv("HOME", "")
 
-	if code, _, stderr := exec(t, "-C", repo, "--names"); code != 0 {
-		t.Fatalf("--names without HOME = %d, want 0 (stderr=%q)", code, stderr)
+	for _, command := range [][]string{nil, {"unlink"}} {
+		args := append(command, "-C", repo, "--names")
+		code, out, stderr := exec(t, args...)
+		if code != 0 || out != "git\nmine\nmine2\nnvim\npersonal\nwork\n" || stderr != "" {
+			t.Errorf("%v --names without HOME = %d, stdout=%q, stderr=%q", command, code, out, stderr)
+		}
 	}
 }

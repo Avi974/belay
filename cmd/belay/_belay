@@ -9,18 +9,24 @@
 
 _belay() {
   local -a names flags
-  names=(${(f)"$(belay --names 2>/dev/null)"})
   flags=(
-    --dir --home --with -p --profile --local-config --no-local --check --no-prune --adopt
-    --quiet --names --color --version --help
+    -C --dir --home -p --profile --local-config --no-local -n --check
+    -q --quiet --names --color --version --help
   )
-
+  if [[ ${words[2]} == unlink ]]; then
+    names=(${(f)"$(belay unlink --names 2>/dev/null)"})
+  else
+    names=(${(f)"$(belay --names 2>/dev/null)"})
+    flags+=(-w --with --no-prune --adopt)
+  fi
   [[ ${words[2]} == status ]] || flags+=(--json)
 
   # A flag waiting for its argument.
   case ${words[CURRENT-1]} in
     -C|--dir|--home) _directories; return ;;
-    -w|--with) _values 'group' $names all; return ;;
+    -w|--with)
+      [[ ${words[2]} == unlink ]] || _values 'group' $names all
+      return ;;
     -p|--profile) return ;;
     --local-config) _files; return ;;
     --color) _values 'when' auto always never; return ;;
@@ -30,7 +36,12 @@ _belay() {
     if [[ ${words[2]} == -?* ]]; then
       _values -s ' ' 'flag' $flags
     else
-      local -a commands=('add:move a file into a package and link it' 'completion:print a shell completion script' 'status:inspect deployed links without changing files')
+      local -a commands=(
+        'add:move a file into a package and link it'
+        'completion:print a shell completion script'
+        'status:inspect deployed links without changing files'
+        'unlink:remove deployed package or group links'
+      )
       _describe -t command 'command' commands
       _describe -t name 'package or group' names
     fi

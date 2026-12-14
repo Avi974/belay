@@ -37,7 +37,7 @@ func deployJSON(stdout io.Writer, fail func(string), roots []string, p *plan.Pla
 	}
 	missing := 0
 	for _, a := range p.Actions {
-		report.Actions = append(report.Actions, jsonAction(a))
+		report.Actions = append(report.Actions, jsonAction{Type: a.Type, Target: a.Target, Source: a.Source, Detail: a.Detail})
 		switch {
 		case a.Changed():
 			report.Summary.Changes++

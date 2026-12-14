@@ -53,11 +53,11 @@ func one(a plan.Action, roots []string) error {
 		if err := os.Remove(a.Target); err != nil {
 			return err
 		}
-		return os.MkdirAll(a.Target, 0o755)
+		return makeDir(a.Target)
 	case plan.Create:
 		// A create with no source is a directory.
 		if a.Source == "" {
-			return os.MkdirAll(a.Target, 0o755)
+			return makeDir(a.Target)
 		}
 		return link(a.Target, a.Source, false, roots)
 	case plan.Relink:
@@ -67,7 +67,9 @@ func one(a plan.Action, roots []string) error {
 	case plan.Adopt:
 		return adopt(a.Target, a.Source, roots)
 	case plan.Prune:
-		return prune(a.Target, roots)
+		return prune(a.Target, roots, "")
+	case plan.UnlinkLink, plan.RemoveDir:
+		return unlink(a, roots)
 	}
 	return fmt.Errorf("unknown action %q", a.Type)
 }
@@ -162,7 +164,7 @@ func replace(target, source string, roots []string) error {
 	}
 	// Only remove validated links, and re-check ownership before unlinking.
 	for _, path := range links {
-		if err := prune(path, roots); err != nil {
+		if err := prune(path, roots, ""); err != nil {
 			return err
 		}
 	}
@@ -335,7 +337,7 @@ func entryKind(info fs.FileInfo) string {
 
 // prune removes target only if it is still a symlink pointing into one of the
 // repos. It refuses to delete anything else, even if the plan is stale.
-func prune(target string, roots []string) error {
+func prune(target string, roots []string, expected string) error {
 	info, err := os.Lstat(target)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -356,6 +358,9 @@ func prune(target string, roots []string) error {
 	dest = filepath.Clean(dest)
 	if !withinAny(dest, roots) {
 		return fmt.Errorf("refusing to prune foreign symlink %s", dest)
+	}
+	if expected != "" && dest != expected {
+		return fmt.Errorf("refusing to unlink changed symlink %s", dest)
 	}
 	return os.Remove(target)
 }

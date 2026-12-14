@@ -27,6 +27,10 @@ const (
 	Adopt ActionType = "adopt"
 	// Prune removes one of our symlinks that is dangling or no longer planned.
 	Prune ActionType = "prune"
+	// UnlinkLink removes a selected package or group symlink.
+	UnlinkLink ActionType = "unlink"
+	// RemoveDir removes an empty directory that belay created.
+	RemoveDir ActionType = "rmdir"
 	// Conflict is a path belay refuses to touch.
 	Conflict ActionType = "conflict"
 	// Missing is a config link whose source does not exist. It changes
@@ -40,12 +44,13 @@ type Action struct {
 	Target string
 	Source string
 	Detail string
+	Home   string // trusted home root for unlink actions
 }
 
 // Changed reports whether applying the action modifies the filesystem.
 func (a Action) Changed() bool {
 	switch a.Type {
-	case Create, Relink, Migrate, Replace, Adopt, Prune:
+	case Create, Relink, Migrate, Replace, Adopt, Prune, UnlinkLink, RemoveDir:
 		return true
 	}
 	return false

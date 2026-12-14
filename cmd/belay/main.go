@@ -32,6 +32,7 @@ scope overrides per repo, and pick a profile.
 Usage:
   belay [flags] [PACKAGE|GROUP...]
   belay status [flags] [PACKAGE|GROUP...]
+  belay unlink [flags] PACKAGE|GROUP...
   belay add [flags] PATH PACKAGE
   belay completion (zsh|bash|fish)
 
@@ -52,7 +53,7 @@ Flags:
       --adopt              adopt existing real files and directories into the
                            repo instead of conflicting
   -q, --quiet              only print changes and errors
-      --json               print the deployment plan or result as JSON
+      --json               print the deploy or unlink plan/result as JSON
       --names              print package and group names (for completion)
       --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
@@ -60,6 +61,9 @@ Flags:
 Positional names or profile packages replace the default selection.
 Groups from --with or a profile's with list are added to that selection.
 Status reports installed links and deployment issues without changing files.
+Unlink removes links for explicitly named packages or groups. The profile can
+scope repos but does not select packages or groups. Unlink does not accept
+--with, --adopt, or --no-prune; use -n to preview removals.
 Add moves one file or directory from home into a package (dot- renamed) and
 links it; see belay add --help.
 
@@ -80,7 +84,7 @@ func (s *stringList) Set(v string) error {
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	// completion is a subcommand, so it must be handled before flag parsing.
+	// Handle subcommands before flag parsing.
 	if len(args) > 0 && args[0] == "completion" {
 		if err := cmdCompletion(args[1:], stdout); err != nil {
 			fmt.Fprintf(stderr, "belay: %v\n", err)
@@ -92,9 +96,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdAdd(args[1:], stdout, stderr)
 	}
 
-	status := len(args) > 0 && args[0] == "status"
-	if status {
-		args = args[1:]
+	var command string
+	if len(args) > 0 && (args[0] == "status" || args[0] == "unlink") {
+		command, args = args[0], args[1:]
 	}
 	fs := flag.NewFlagSet("belay", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -119,31 +123,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&dirs, "C", "repo root")
 	fs.Var(&dirs, "dir", "repo root")
 	fs.StringVar(&home, "home", "", "target home")
-	fs.Var(&with, "w", "deploy an optional group")
-	fs.Var(&with, "with", "deploy an optional group")
+	if command != "unlink" {
+		fs.Var(&with, "w", "deploy an optional group")
+		fs.Var(&with, "with", "deploy an optional group")
+		fs.BoolVar(&noPrune, "no-prune", false, "skip pruning")
+		fs.BoolVar(&adopt, "adopt", false, "adopt existing targets into the repo")
+	}
 	fs.StringVar(&profile, "p", "", "active profile")
 	fs.StringVar(&profile, "profile", "", "active profile")
 	fs.StringVar(&localConfig, "local-config", "", "local config file")
 	fs.BoolVar(&noLocal, "no-local", false, "skip the local config")
 	fs.BoolVar(&check, "n", false, "dry run")
 	fs.BoolVar(&check, "check", false, "dry run")
-	fs.BoolVar(&noPrune, "no-prune", false, "skip pruning")
-	fs.BoolVar(&adopt, "adopt", false, "adopt existing targets into the repo")
 	fs.BoolVar(&quiet, "q", false, "quiet")
 	fs.BoolVar(&quiet, "quiet", false, "quiet")
-	fs.BoolVar(&jsonOutput, "json", false, "print the deployment plan or result as JSON")
+	fs.BoolVar(&jsonOutput, "json", false, "print the deploy or unlink plan/result as JSON")
 	fs.BoolVar(&namesOnly, "names", false, "print package and group names")
 	fs.StringVar(&color, "color", string(colorAuto), "color output: auto, always, never")
 	fs.BoolVar(&showVer, "version", false, "print version")
 
+	if command == "unlink" {
+		args = interspersed(fs, args)
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if jsonOutput && (status || namesOnly || showVer) {
-		fmt.Fprintln(stderr, "belay: --json is only for deployment and --check, not status, --names, or --version")
+	if jsonOutput && (command == "status" || namesOnly || showVer) {
+		fmt.Fprintln(stderr, "belay: --json is only for deploy or unlink, not status, --names, or --version")
 		return 2
 	}
 	if showVer {
@@ -160,6 +169,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	out := newPainter(stdout, mode)
 	errs := newPainter(stderr, mode)
 	fail := func(msg string) { fmt.Fprintln(stderr, errs.red("belay: "+msg)) }
+	if command == "unlink" && !namesOnly && fs.NArg() == 0 {
+		fail("unlink requires at least one package or optional group")
+		return 2
+	}
 
 	var local *manifest.Config
 	var err error
@@ -227,10 +240,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		specs[i] = plan.RepoSpec{Root: r.Root, Config: r.Config, With: r.With, Packages: r.Packages}
 	}
 	opts := plan.Options{Repos: specs, Home: home, With: with, Packages: fs.Args(), NoPrune: noPrune, Adopt: adopt}
-	if status {
+	build := plan.Build
+	switch command {
+	case "status":
 		return runStatus(stdout, out, fail, opts, quiet)
+	case "unlink":
+		build = plan.Unlink
 	}
-	p, err := plan.Build(opts)
+	p, err := build(opts)
 	if err != nil {
 		fail(err.Error())
 		return 2
@@ -355,7 +372,7 @@ func formatAction(a plan.Action, home string, p painter) string {
 		symbol = "~"
 	case plan.Adopt:
 		symbol = ">"
-	case plan.Prune:
+	case plan.Prune, plan.UnlinkLink, plan.RemoveDir:
 		symbol = "-"
 	case plan.Conflict:
 		symbol = "!"

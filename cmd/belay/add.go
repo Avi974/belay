@@ -200,7 +200,8 @@ func cmdAdd(args []string, stdout, stderr io.Writer) int {
 }
 
 // interspersed moves flags after the positional arguments to the front, so
-// `belay add ~/.foo foo -n` works like `belay add -n ~/.foo foo`.
+// `belay add ~/.foo foo -n` works like `belay add -n ~/.foo foo`. Unlink
+// also accepts flags on either side of the positional arguments.
 func interspersed(fs *flag.FlagSet, args []string) []string {
 	var flags, rest []string
 	for i := 0; i < len(args); i++ {

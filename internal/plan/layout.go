@@ -717,8 +717,8 @@ func (s directoryScan) real(dir string) (bool, error) {
 		return real, nil
 	}
 	stat := os.Stat
-	if dir != s.home {
-		real, err := s.real(filepath.Dir(dir))
+	if parent := filepath.Dir(dir); dir != s.home && dir != parent {
+		real, err := s.real(parent)
 		if err != nil || !real {
 			s.checked[dir] = false
 			return false, err

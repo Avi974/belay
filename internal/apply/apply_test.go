@@ -245,3 +245,33 @@ func TestAdoptMissingSourceMovesWhole(t *testing.T) {
 		t.Fatalf("target not linked: %v %v", info, err)
 	}
 }
+
+func TestUnlinkRevalidatesPlannedDestinationAndParent(t *testing.T) {
+	root := t.TempDir()
+	repo, home := filepath.Join(root, "repo"), filepath.Join(root, "home")
+	source := filepath.Join(repo, "demo", "dot-item")
+	target := filepath.Join(home, ".config", "item")
+	newDest := filepath.Join(repo, "other", "dot-item")
+	symlink(t, newDest, target)
+	action := plan.Action{Type: plan.UnlinkLink, Target: target, Source: source, Home: home}
+	res := Run([]plan.Action{action}, []string{repo})
+	if len(res.Errors) != 1 {
+		t.Fatalf("wanted refusal to unlink a different package's link: %+v", res)
+	}
+	if dest, err := os.Readlink(target); err != nil || dest != newDest {
+		t.Fatalf("changed link was touched: %q %v", dest, err)
+	}
+	if err := os.RemoveAll(filepath.Dir(target)); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside")
+	symlink(t, source, filepath.Join(outside, "item"))
+	symlink(t, outside, filepath.Dir(target))
+	res = Run([]plan.Action{action}, []string{repo})
+	if len(res.Errors) != 1 {
+		t.Fatalf("wanted refusal to traverse a symlinked parent: %+v", res)
+	}
+	if _, err := os.Readlink(filepath.Join(outside, "item")); err != nil {
+		t.Fatalf("link outside home was touched: %v", err)
+	}
+}

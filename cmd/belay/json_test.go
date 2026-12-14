@@ -88,7 +88,7 @@ func TestJSONApplyErrors(t *testing.T) {
 func TestJSONUnsupportedModes(t *testing.T) {
 	for _, args := range [][]string{{"status", "--json"}, {"--names", "--json"}, {"--version", "--json"}} {
 		code, out, stderr := exec(t, args...)
-		if code != 2 || out != "" || !strings.Contains(stderr, "--json is only for deployment and --check") {
+		if code != 2 || out != "" || !strings.Contains(stderr, "--json is only for deploy or unlink") {
 			t.Errorf("%v: got %d, stdout=%q, stderr=%q", args, code, out, stderr)
 		}
 	}
