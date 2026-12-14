@@ -107,22 +107,20 @@ func withinAny(path string, roots []string) bool {
 	return false
 }
 
-// replace swaps a directory for one link, but only after re-checking that the
-// directory holds nothing but symlinks and empty dirs: the plan is a snapshot
-// and the filesystem may have changed since.
+// replace swaps a real directory for one link after checking that it holds
+// only directories and repo-owned symlinks, including dangling ones.
 func replace(target, source string, roots []string) error {
+	var dirs, links []string
 	err := filepath.WalkDir(target, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if path == target {
-			return nil
-		}
 		if d.IsDir() {
+			dirs = append(dirs, path)
 			return nil
 		}
-		if d.Type()&os.ModeSymlink == 0 {
-			return fmt.Errorf("refusing to replace directory: %s is not a symlink", path)
+		if path == target || d.Type()&os.ModeSymlink == 0 {
+			return fmt.Errorf("refusing to replace directory: unexpected entry %s", path)
 		}
 		dest, err := os.Readlink(path)
 		if err != nil {
@@ -134,36 +132,22 @@ func replace(target, source string, roots []string) error {
 		if !withinAny(dest, roots) {
 			return fmt.Errorf("refusing to replace directory: %s points outside the repos", path)
 		}
+		links = append(links, path)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	// Remove only the links and empty directories, deepest first.
-	var dirs []string
-	err = filepath.WalkDir(target, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	// Only remove validated links, and re-check ownership before unlinking.
+	for _, path := range links {
+		if err := prune(path, roots); err != nil {
 			return err
 		}
-		if path == target {
-			return nil
-		}
-		if d.IsDir() {
-			dirs = append(dirs, path)
-			return nil
-		}
-		return os.Remove(path)
-	})
-	if err != nil {
-		return err
 	}
 	for i := len(dirs) - 1; i >= 0; i-- {
 		if err := os.Remove(dirs[i]); err != nil {
 			return err
 		}
-	}
-	if err := os.Remove(target); err != nil {
-		return err
 	}
 	return link(target, source, false, roots)
 }

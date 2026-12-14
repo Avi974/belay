@@ -161,7 +161,7 @@ belay completion fish > ~/.config/fish/completions/belay.fish
 - A link is "ours" only if it is a symlink whose target resolves lexically inside one of the run's repo roots. Foreign links and real files are conflicts: reported, never touched.
 - Pruning only scans real directories the plan manages (home non-recursively). Only our symlinks that the full plan would not place are removed, so dangling links and links into non-package repo paths go away while other packages' links survive a subset run.
 - An old folded directory symlink where a real directory is now wanted is migrated to a real directory and per-file links.
-- A real directory holding only our matching links (and empty directories) where a whole-directory link is now wanted is replaced by the link; anything else is a conflict.
+- When the plan wants a whole-directory link instead of a real directory, belay can re-fold it if it contains only directories and managed links. Links at planned paths must match. Stale links at unplanned paths can be removed as part of re-folding, but `--no-prune` leaves them in place and reports a conflict.
 - Links are relative when the source is inside any repo of the run, so a moved repo keeps working; config links to outside sources are absolute.
 - Runs are idempotent: a second run reports nothing to do.
 

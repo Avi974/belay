@@ -20,7 +20,7 @@ const (
 	Relink ActionType = "relink"
 	// Migrate replaces one of our folded directory symlinks with a real directory.
 	Migrate ActionType = "migrate"
-	// Replace replaces a real directory holding only our matching links with one link.
+	// Replace folds a real directory holding only our matching or stale links.
 	Replace ActionType = "replace"
 	// Adopt moves an existing real file or directory into the link source,
 	// then creates the link.
@@ -167,9 +167,10 @@ func Build(opts Options) (*Plan, error) {
 		replacing: map[string]bool{},
 		adopting:  map[string]bool{},
 		adopt:     opts.Adopt,
+		noPrune:   opts.NoPrune,
 		skipPrune: map[string]bool{},
 	}
-	actions, err := p.actions(opts.NoPrune)
+	actions, err := p.actions()
 	if err != nil {
 		return nil, err
 	}
@@ -188,10 +189,11 @@ type planner struct {
 	replacing map[string]bool
 	adopting  map[string]bool
 	adopt     bool
+	noPrune   bool
 	skipPrune map[string]bool
 }
 
-func (p *planner) actions(noPrune bool) ([]Action, error) {
+func (p *planner) actions() ([]Action, error) {
 	var dirActions []Action
 	required := p.l.requiredDirs(p.selected)
 	dirs := make([]string, 0, len(required))
@@ -271,7 +273,7 @@ func (p *planner) actions(noPrune bool) ([]Action, error) {
 	})
 
 	actions := append(dirActions, linkActions...)
-	if !noPrune {
+	if !p.noPrune {
 		pruned, err := p.prune()
 		if err != nil {
 			return nil, err
@@ -311,7 +313,7 @@ func (p *planner) linkAction(link linkEntry) (*Action, error) {
 	}
 	if info.IsDir() {
 		if link.isDir {
-			ok, err := p.canReplace(target, source)
+			ok, err := p.canReplace(target)
 			if err != nil {
 				return nil, err
 			}
@@ -374,53 +376,31 @@ func (p *planner) configLinkAction(link linkEntry) (*Action, error) {
 	return &Action{Type: Conflict, Target: target, Detail: "target exists and is not a symlink"}, nil
 }
 
-// canReplace reports whether target is a real directory holding only our
-// symlinks that mirror source (plus empty directories), so it can become one
-// whole-directory link.
-func (p *planner) canReplace(target, source string) (bool, error) {
+// canReplace reports whether target contains only directories and managed
+// links. Links at planned nodes must match; unplanned links can be pruned
+// as part of the replacement, even when their destinations no longer exist.
+func (p *planner) canReplace(target string) (bool, error) {
 	ok := true
 	err := filepath.WalkDir(target, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+		if err != nil || d.IsDir() {
 			return err
 		}
-		if path == target {
-			return nil
-		}
-		rel, err := filepath.Rel(target, path)
-		if err != nil {
-			return err
-		}
-		switch {
-		case d.Type()&os.ModeSymlink != 0:
-			n, exists := p.l.nodes[filepath.Join(target, rel)]
-			if !exists || n.isDir {
-				ok = false
-				return filepath.SkipAll
-			}
+		if path != target && d.Type()&os.ModeSymlink != 0 {
 			resolved, err := resolveLink(path)
 			if err != nil {
 				return err
 			}
-			if filepath.Clean(resolved) != filepath.Clean(n.source) {
-				ok = false
-				return filepath.SkipAll
+			if p.owns(resolved) {
+				n := p.l.nodes[path]
+				if n == nil && !p.noPrune || n != nil && resolved == filepath.Clean(n.source) {
+					return nil
+				}
 			}
-			if _, err := os.Lstat(n.source); err != nil {
-				ok = false
-				return filepath.SkipAll
-			}
-		case d.IsDir():
-			return nil // empty directories are fine; non-empty ones are checked below
-		default:
-			ok = false
-			return filepath.SkipAll
 		}
-		return nil
+		ok = false
+		return filepath.SkipAll
 	})
-	if err != nil {
-		return false, err
-	}
-	return ok, nil
+	return ok && err == nil, err
 }
 
 func (p *planner) prune() ([]Action, error) {
