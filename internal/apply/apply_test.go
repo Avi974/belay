@@ -184,6 +184,9 @@ func TestMissingIsNoop(t *testing.T) {
 	if len(res.Errors) > 0 {
 		t.Fatalf("apply errors: %v", res.Errors)
 	}
+	if res.Applied != 0 {
+		t.Fatalf("applied = %d, want 0: a missing source is not a link that was made", res.Applied)
+	}
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		t.Fatalf("missing action created %s: %v", target, err)
 	}

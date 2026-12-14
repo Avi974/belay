@@ -28,6 +28,11 @@ func Run(actions []plan.Action, roots []string) Result {
 			res.Conflicts++
 			continue
 		}
+		if a.Type == plan.Missing {
+			// A missing config link source is reported by the plan and changes
+			// nothing here, so it is neither applied nor an error.
+			continue
+		}
 		if err := one(a, roots); err != nil {
 			res.Errors = append(res.Errors, fmt.Errorf("%s %s: %w", a.Type, a.Target, err))
 			continue
@@ -39,9 +44,6 @@ func Run(actions []plan.Action, roots []string) Result {
 
 func one(a plan.Action, roots []string) error {
 	switch a.Type {
-	case plan.Missing:
-		// A missing config link source is reported by the plan, not applied.
-		return nil
 	case plan.Migrate:
 		info, err := os.Lstat(a.Target)
 		if err != nil {
