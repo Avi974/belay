@@ -1053,3 +1053,44 @@ func TestAdoptNeverSymlinks(t *testing.T) {
 	p = build(t, repo, home, "", adoptOpt)
 	want(t, names(p, home), []string{"relink ~/.gitconfig"})
 }
+
+// A real directory left holding our own links (here after package b leaves a
+// shared directory) must not have those links merged over the repo's files.
+func TestAdoptSkipsOwnLinks(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "a", "dot-config", "app", "a"), "repo a")
+	write(t, filepath.Join(repo, "b", "dot-config", "app", "b"), "repo b")
+	run(t, build(t, repo, home, ""), repo)
+
+	// Package b goes away and the user drops a real file into the real dir.
+	if err := os.RemoveAll(filepath.Join(repo, "b")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(home, ".config", "app", "extra"), "home extra")
+
+	p := build(t, repo, home, "", adoptOpt)
+	want(t, names(p, home), []string{"adopt ~/.config"})
+	run(t, p, repo)
+
+	source := filepath.Join(repo, "a", "dot-config", "app")
+	info, err := os.Lstat(filepath.Join(source, "a"))
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("repo file replaced: %v %v", info, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(source, "a")); string(data) != "repo a" {
+		t.Fatalf("repo file = %q, want it kept", data)
+	}
+	if _, err := os.Lstat(filepath.Join(source, "b")); !os.IsNotExist(err) {
+		t.Fatalf("stale link b was adopted into the repo: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(source, "extra")); err != nil || string(data) != "home extra" {
+		t.Fatalf("extra = %q %v, want it adopted", data, err)
+	}
+	if got, want := resolved(t, filepath.Join(home, ".config")), resolved(t, filepath.Join(repo, "a", "dot-config")); got != want {
+		t.Fatalf("~/.config resolves to %s, want %s", got, want)
+	}
+	p = build(t, repo, home, "")
+	if p.HasChanges() || p.HasConflicts() {
+		t.Fatalf("second run is not a no-op: %v", names(p, home))
+	}
+}

@@ -172,7 +172,9 @@ func replace(target, source string, roots []string) error {
 // file target replaces the source file; a directory target is merged into the
 // source directory, where the target's version wins on a name collision (the
 // repo copy is versioned and recoverable, the home copy is not). Symlinks are
-// never adopted.
+// never adopted, and our own links inside a directory target are dropped
+// rather than merged: moving them into the repo would overwrite the very files
+// they point at.
 func adopt(target, source string, roots []string) error {
 	info, err := os.Lstat(target)
 	if err != nil {
@@ -189,10 +191,10 @@ func adopt(target, source string, roots []string) error {
 		if !sourceInfo.IsDir() || sourceInfo.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("refusing to adopt directory into non-directory %s", source)
 		}
-		if err := checkMerge(target, source); err != nil {
+		if err := checkMerge(target, source, roots); err != nil {
 			return err
 		}
-		if err := merge(target, source); err != nil {
+		if err := merge(target, source, roots); err != nil {
 			return err
 		}
 		if err := os.RemoveAll(target); err != nil {
@@ -213,14 +215,20 @@ func adopt(target, source string, roots []string) error {
 }
 
 // checkMerge validates that adopting from into to would not mix a file and a
-// directory at the same path, before anything is moved.
-func checkMerge(from, to string) error {
+// directory at the same path, before anything is moved. Our own links are
+// skipped, as merge drops them.
+func checkMerge(from, to string, roots []string) error {
 	entries, err := os.ReadDir(from)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
 		src, dst := filepath.Join(from, e.Name()), filepath.Join(to, e.Name())
+		if own, err := ownLink(src, roots); err != nil {
+			return err
+		} else if own {
+			continue
+		}
 		si, err := os.Lstat(src)
 		if err != nil {
 			return err
@@ -236,7 +244,7 @@ func checkMerge(from, to string) error {
 			return fmt.Errorf("refusing to adopt: %s is a %s but %s is a %s", src, entryKind(si), dst, entryKind(di))
 		}
 		if si.IsDir() && si.Mode()&os.ModeSymlink == 0 {
-			if err := checkMerge(src, dst); err != nil {
+			if err := checkMerge(src, dst, roots); err != nil {
 				return err
 			}
 		}
@@ -245,17 +253,24 @@ func checkMerge(from, to string) error {
 }
 
 // merge moves every entry of from into to, recursing where both are real
-// directories and replacing the destination otherwise.
-func merge(from, to string) error {
+// directories and replacing the destination otherwise. Our own links (symlinks
+// into one of the repos) are left behind: they only mirror repo content, and
+// the caller removes from afterwards.
+func merge(from, to string, roots []string) error {
 	entries, err := os.ReadDir(from)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
 		src, dst := filepath.Join(from, e.Name()), filepath.Join(to, e.Name())
+		if own, err := ownLink(src, roots); err != nil {
+			return err
+		} else if own {
+			continue
+		}
 		di, err := os.Lstat(dst)
 		if err == nil && di.IsDir() && di.Mode()&os.ModeSymlink == 0 {
-			if err := merge(src, dst); err != nil {
+			if err := merge(src, dst, roots); err != nil {
 				return err
 			}
 			continue
@@ -268,6 +283,26 @@ func merge(from, to string) error {
 		}
 	}
 	return nil
+}
+
+// ownLink reports whether path is a symlink that resolves lexically into one
+// of the repos.
+func ownLink(path string, roots []string) (bool, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return false, nil
+	}
+	dest, err := os.Readlink(path)
+	if err != nil {
+		return false, err
+	}
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(filepath.Dir(path), dest)
+	}
+	return withinAny(dest, roots), nil
 }
 
 // entryKind names a file type for error messages.
