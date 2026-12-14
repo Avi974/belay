@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/sfrieds3/belay/compare/v0.4.0...v0.4.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **adopt:** drop belay's own links instead of merging them into the repo ([#26](https://github.com/sfrieds3/belay/issues/26)) ([0a93af4](https://github.com/sfrieds3/belay/commit/0a93af4bb61638774002fb698074ddbe2d787be7))
+
 ## [0.4.0](https://github.com/sfrieds3/belay/compare/v0.3.0...v0.4.0) (2026-12-13)
 
 
