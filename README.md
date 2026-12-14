@@ -29,7 +29,7 @@ example/
 
 `demo/dot-config/demo/init.conf` becomes `~/.config/demo/init.conf`, and `demo/dot-bashrc` becomes `~/.bashrc`. Naming applies at every depth: any `dot-foo` component becomes `.foo`.
 
-Optional groups hold packages one level down inside a group directory declared in the config (`[optional.NAME]`, directory `NAME` by default). Their packages behave exactly like the others and count when deciding which directories are shared, but they only deploy with `-w GROUP` (or `--with all`) or when the group or package is named on the command line.
+Optional groups hold packages one level down inside a group directory declared in the config (`[optional.NAME]`, directory `NAME` by default). Their packages behave exactly like the others and count when deciding which directories are shared, but they only deploy when selected explicitly or when a `when` condition adds them to the default selection.
 
 ## Folding
 
@@ -62,18 +62,23 @@ dir = "personal"       # repo-relative, default the group name
 [optional.work.links]  # deployed with the group
 "~/.work.conf" = "work.conf"
 
+[optional.mac]
+when = { os = "darwin" }
+
 [profiles.work]        # named selection, applied when the profile is active
 with = ["work"]        # optional groups to deploy
 packages = ["nvim"]    # replaces the default selection; with still adds groups
 ```
 
-Link targets are `~/...` or absolute. Sources are `~/...` (relative to the target home), absolute, or repo-relative. The parent directory of every link target is created real, so a link is never buried inside a whole-directory package link, and a config link counts for folding even when its group is not selected. Top-level `[links]` deploy with the default selection, but not when positional names or profile `packages` replace it; a group's `links` deploy when that group is selected (by `-w` or by name). A target may belong to only one owner: a duplicate across `[links]`, groups, or packages is an error naming both.
+An optional group's `when` table can specify `os` (Go's `GOOS`, e.g. `darwin` or `linux`), `hostname` (as reported by `hostname`), or both. Values match exactly and, when both are set, both must match. A matching group joins the default selection; positional names or a profile's `packages` replace that selection. You can still deploy any group by name, with `-w GROUP` or `--with all`, or through a profile's `with`, regardless of its condition. Nonmatching groups still count for folding and duplicate-target checks, and a change in matching does not prune their existing links.
+
+Link targets are `~/...` or absolute. Sources are `~/...` (relative to the target home), absolute, or repo-relative. The parent directory of every link target is created real, so a link is never buried inside a whole-directory package link, and a config link counts for folding even when its group is not selected. Top-level `[links]` deploy with the default selection, but not when positional names or profile `packages` replace it; a group's `links` deploy whenever that group is selected, including automatically. A target may belong to only one owner: a duplicate across `[links]`, groups, or packages is an error naming both.
 
 A config link whose source is missing is reported as `? TARGET (source missing: SOURCE)` and changes nothing (not an error, and not a pending change). An existing symlink at the target that points elsewhere is relinked, even a foreign one; a real file or directory is a conflict and is left untouched. Links with a source inside the repo are stored relative, others absolute. Belay is stateless: removing an outside-repo link from the config simply stops managing it (nothing is pruned, since pruning only removes repo-pointing symlinks; a source inside another repo of the run counts as repo-pointing).
 
 Unknown keys are errors, as is a `shared` entry that names no package and no planned target directory. Built-in junk (`__pycache__/`, `*.pyc`, `.DS_Store`, `.belay-shared`) is always skipped inside deployed trees.
 
-A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.config/belay/config.toml`, on every platform) merges on top of each repo config: `shared` and `skip` concatenate, `[optional.NAME]` merges per name with the local `dir` winning, and `links` (top-level and per group) merge per target with the local source winning. It also holds the machine-wide settings:
+A local config at `$XDG_CONFIG_HOME/belay/config.toml` (falling back to `$HOME/.config/belay/config.toml`, on every platform) merges on top of each repo config: `shared` and `skip` concatenate, `[optional.NAME]` merges per name with the local `dir` winning and a local `when` replacing the whole condition (`when = {}` disables auto-selection), and `links` (top-level and per group) merge per target with the local source winning. It also holds the machine-wide settings:
 
 ```toml
 repos = ["~/dotfiles", "~/code/work-dotfiles"]  # repos to run by default

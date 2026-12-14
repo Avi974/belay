@@ -168,6 +168,9 @@ func newPlanner(opts Options) (*planner, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(opts.Packages) == 0 {
+		l.selectAutomaticGroups(repos, selected)
+	}
 	return &planner{
 		l:         l,
 		home:      home,

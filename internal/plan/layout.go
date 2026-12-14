@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -587,11 +588,29 @@ func (l *layout) findPackage(ri int, name string) (Package, bool) {
 	return Package{}, false
 }
 
-// groupPackages adds every package of a group in one repo to selected.
-func (l *layout) groupPackages(ri int, group string, selected map[owner]bool) {
+// selectGroup adds a group's packages and config links in one repo.
+func (l *layout) selectGroup(ri int, group string, selected map[owner]bool) {
 	for _, p := range l.pkgs {
 		if p.Repo == ri && p.Group == group {
 			selected[owner{repo: ri, name: p.Name}] = true
+		}
+	}
+	selected[owner{repo: ri, name: groupLinksOwner(group)}] = true
+}
+
+// selectAutomaticGroups augments only repos using their default selection.
+// The caller skips this step when the CLI provided positional names.
+func (l *layout) selectAutomaticGroups(specs []RepoSpec, selected map[owner]bool) {
+	// An unavailable hostname is empty and cannot match a hostname condition.
+	hostname, _ := os.Hostname()
+	for ri, spec := range specs {
+		if len(spec.Packages) > 0 {
+			continue
+		}
+		for name, group := range l.cfgs[ri].Optional {
+			if group.When.Matches(runtime.GOOS, hostname) {
+				l.selectGroup(ri, name, selected)
+			}
 		}
 	}
 }
@@ -627,8 +646,7 @@ func (l *layout) selectPackages(specs []RepoSpec, cliWith, cliNames []string) (m
 					continue
 				}
 				if l.groups[ri][name] {
-					l.groupPackages(ri, name, selected)
-					selected[owner{repo: ri, name: groupLinksOwner(name)}] = true
+					l.selectGroup(ri, name, selected)
 					matchedNames[name] = true
 				}
 			}
@@ -661,8 +679,7 @@ func (l *layout) selectPackages(specs []RepoSpec, cliWith, cliNames []string) (m
 			if !l.groups[ri][group] {
 				continue
 			}
-			l.groupPackages(ri, group, selected)
-			selected[owner{repo: ri, name: groupLinksOwner(group)}] = true
+			l.selectGroup(ri, group, selected)
 			matchedGroups[group] = true
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,19 @@ func TestStatusReportsDriftWithoutApplying(t *testing.T) {
 	if _, err := os.Readlink(filepath.Join(config, "old")); err != nil {
 		t.Fatalf("status pruned old: %v", err)
 	}
+}
+
+func TestStatusAutomaticOptionalGroups(t *testing.T) {
+	repo, home := setupCLI(t)
+	write(t, filepath.Join(repo, ".belay", "config.toml"), fmt.Sprintf(`
+[optional.personal]
+when = { os = %q }
+[optional.work]
+when = { os = "other" }
+`, runtime.GOOS))
+	args := []string{"status", "-C", repo, "--home", home}
+	checkStatus(t, 1, args, []string{"create: + ~/.config/mine\n"}, []string{"~/.config/mine2"})
+	checkStatus(t, 1, append(args, "nvim"), []string{"create: + ~/.config/nvim\n"}, []string{"~/.config/mine"})
 }
 
 func TestStatusPackageNameEscape(t *testing.T) {

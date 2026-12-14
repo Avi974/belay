@@ -25,8 +25,9 @@ Each top-level directory with a dot-* entry is a package; dot-* entries deploy
 into home with dot- renamed to . at every depth. Directories shared by two or
 more packages become real directories, everything else is linked whole.
 Optional groups (config [optional.NAME]) hold packages one level down and
-deploy only when selected. Repo config lives in .belay/config.toml; the local
-config can add repos, scope overrides per repo, and pick a profile.
+deploy when explicitly selected or when 'when' matches the OS or hostname.
+Repo config lives in .belay/config.toml; the local config can add repos,
+scope overrides per repo, and pick a profile.
 
 Usage:
   belay [flags] [PACKAGE|GROUP...]

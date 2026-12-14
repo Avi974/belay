@@ -91,9 +91,7 @@ shared = ["ssh"]
 Links into external checkouts differ per machine; a missing source is skipped
 (not an error), and a project-scoped entry can repoint the target.
 
-**Optional groups:** `[optional.NAME]` (with `dir = "..."` when the directory
-differs) holds packages one level down. Deploy with `-w NAME`, `--with all`, or by
-naming the group/package.
+**Optional groups:** `[optional.NAME]` (with `dir = "..."` when the directory differs) holds packages one level down. Use `when = { os = "darwin" }` or `when = { hostname = "box" }` to include the group by default on matching machines. If both keys are present, both must match exactly. Positional names and profile `packages` replace the default selection; `-w NAME`, `--with all`, naming the group/package, and profile `with` still work regardless of `when`. A local `when` replaces the whole repo condition; `when = {}` makes the group manual again.
 
 **Explicit links:** `[links]` (target -> source) places a single link, whole dir
 or file, at an exact path. The parent is created real, so it is never buried in a

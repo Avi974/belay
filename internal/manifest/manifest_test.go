@@ -77,6 +77,14 @@ dir = "same"
 
 [optional.extra]
 dir = "same"`,
+		`[optional.work]
+when = { os = "" }`,
+		`[optional.work]
+when = { hostname = " " }`,
+		`[optional.work]
+when = { host = "box" }`,
+		`[optional.work]
+when = { os = ["linux"] }`,
 		// repo is local-only.
 		`repo = "~/code/dotfiles"`,
 	} {
@@ -171,6 +179,30 @@ dir = "extra-dir"
 	repo.Merge(local)
 	if got := repo.Optional["work"].DirFor("work"); got != "personal" {
 		t.Fatalf("work dir = %q after merge without dir", got)
+	}
+}
+
+func TestMergeCondition(t *testing.T) {
+	repo, err := manifest.Parse("[optional.demo]\nwhen = { os = \"linux\", hostname = \"box\" }")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		local, goos, hostname string
+		want                  bool
+	}{
+		{local: "dir = 'extra'", goos: "linux", hostname: "box", want: true},
+		{local: "when = { hostname = 'box' }", goos: "darwin", hostname: "box", want: true},
+		{local: "when = {}", goos: "darwin", hostname: "box", want: false},
+	} {
+		local, err := manifest.ParseLocal("[optional.demo]\n" + tt.local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo.Merge(local)
+		if got := repo.Optional["demo"].When.Matches(tt.goos, tt.hostname); got != tt.want {
+			t.Errorf("after merging %q: match = %t, want %t", tt.local, got, tt.want)
+		}
 	}
 }
 

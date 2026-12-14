@@ -22,6 +22,34 @@ type Group struct {
 	Dir string `toml:"dir"`
 	// Links are extra placements deployed with the group: target -> source.
 	Links map[string]string `toml:"links"`
+	// When adds the group to the default selection on matching machines.
+	When *Condition `toml:"when"`
+}
+
+// Condition matches a machine when at least one field is set and all set
+// fields match exactly. An absent or empty condition leaves a group manual.
+type Condition struct {
+	OS       *string `toml:"os"`
+	Hostname *string `toml:"hostname"`
+}
+
+// Matches reports whether the condition selects the given machine.
+func (c *Condition) Matches(goos, hostname string) bool {
+	return c != nil && (c.OS != nil || c.Hostname != nil) &&
+		(c.OS == nil || *c.OS == goos) && (c.Hostname == nil || *c.Hostname == hostname)
+}
+
+func (c *Condition) validate() error {
+	if c == nil {
+		return nil
+	}
+	if c.OS != nil && strings.TrimSpace(*c.OS) == "" {
+		return fmt.Errorf("when.os must not be empty")
+	}
+	if c.Hostname != nil && strings.TrimSpace(*c.Hostname) == "" {
+		return fmt.Errorf("when.hostname must not be empty")
+	}
+	return nil
 }
 
 // DirFor returns the repo-relative directory of the group.
@@ -149,6 +177,9 @@ func (c *Config) validate(source string, local bool) error {
 		if err := checkLinks(c.Optional[name].Links); err != nil {
 			return fmt.Errorf("%s: optional group %q: %w", source, name, err)
 		}
+		if err := c.Optional[name].When.validate(); err != nil {
+			return fmt.Errorf("%s: optional group %q: %w", source, name, err)
+		}
 	}
 	for _, s := range c.Shared {
 		if s == "" {
@@ -269,8 +300,8 @@ func checkRelDir(dir string) error {
 }
 
 // Merge folds a local config onto the repo config. shared and skip
-// concatenate; optional groups merge per name, with a local dir winning. The
-// local-only keys (repo, repos, profile, projects, profiles) are not merged.
+// concatenate; optional groups merge per name. A local dir or when replaces
+// the repo value. The local-only keys are not merged.
 func (c *Config) Merge(local *Config) {
 	if local == nil {
 		return
@@ -282,6 +313,9 @@ func (c *Config) Merge(local *Config) {
 		cur := c.Optional[name]
 		if g.Dir != "" {
 			cur.Dir = g.Dir
+		}
+		if g.When != nil {
+			cur.When = g.When
 		}
 		mergeLinks(&cur.Links, g.Links)
 		if c.Optional == nil {
