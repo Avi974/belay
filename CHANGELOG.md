@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/sfrieds3/belay/compare/v0.4.2...v0.4.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* allow re-folding over stale managed links ([#29](https://github.com/sfrieds3/belay/issues/29)) ([807f850](https://github.com/sfrieds3/belay/commit/807f850582ba9e42a1cc6e778ccb5326a43ac95a))
+
 ## [0.4.2](https://github.com/sfrieds3/belay/compare/v0.4.1...v0.4.2) (2026-12-14)
 
 
