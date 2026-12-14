@@ -1,5 +1,7 @@
 # belay
 
+<img src=".github/belay-avatar.svg" width="144" height="144" alt="Mint climbing carabiner clipped to an orange rope">
+
 [![CI](https://github.com/sfrieds3/belay/actions/workflows/ci.yml/badge.svg)](https://github.com/sfrieds3/belay/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sfrieds3/belay)](https://github.com/sfrieds3/belay/releases/latest)
 [![Go](https://img.shields.io/github/go-mod/go-version/sfrieds3/belay?logo=go)](https://go.dev)
