@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/sfrieds3/belay/compare/v0.4.3...v0.5.0) (2026-12-14)
+
+
+### Features
+
+* **add:** add belay add PATH PACKAGE to adopt a single file ([#37](https://github.com/sfrieds3/belay/issues/37)) ([384b46e](https://github.com/sfrieds3/belay/commit/384b46e1dec0f3e5559e105be2cb93dd25b98146))
+* auto-select optional groups by OS or hostname ([#35](https://github.com/sfrieds3/belay/issues/35)) ([4d8bec9](https://github.com/sfrieds3/belay/commit/4d8bec95ba6043e93cec946f3a2304c01b48a105))
+* **cli:** add JSON deployment output ([#36](https://github.com/sfrieds3/belay/issues/36)) ([659d331](https://github.com/sfrieds3/belay/commit/659d33177c65e2b0f2ec2bd7bf2d8b87dee79de5))
+* **cli:** add read-only deployment status ([#33](https://github.com/sfrieds3/belay/issues/33)) ([0fdcc39](https://github.com/sfrieds3/belay/commit/0fdcc3955ad645a4e2e3b17830e0bbb04771431a))
+
+
+### Bug Fixes
+
+* print a conflict summary line from --check ([#32](https://github.com/sfrieds3/belay/issues/32)) ([4d504c9](https://github.com/sfrieds3/belay/commit/4d504c957bcb2fc57184e73daa152816402e5d47))
+
 ## [0.4.3](https://github.com/sfrieds3/belay/compare/v0.4.2...v0.4.3) (2026-12-14)
 
 
