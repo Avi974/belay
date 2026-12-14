@@ -14,6 +14,9 @@ import (
 // RepoConfigRel is the repo config path relative to a repo root.
 const RepoConfigRel = ".belay/config.toml"
 
+// AllGroups is the selection keyword for every optional group, not a group name.
+const AllGroups = "all"
+
 // Group is one optional group: a repo-relative directory whose packages are
 // deployed only when the group is selected.
 type Group struct {
@@ -24,6 +27,17 @@ type Group struct {
 	Links map[string]string `toml:"links"`
 	// When adds the group to the default selection on matching machines.
 	When *Condition `toml:"when"`
+}
+
+// ValidateGroupName rejects empty names and the all-groups selection keyword.
+func ValidateGroupName(name string) error {
+	switch name {
+	case "":
+		return fmt.Errorf("optional group name must not be empty")
+	case AllGroups:
+		return fmt.Errorf("optional group %q is reserved for --with all", name)
+	}
+	return nil
 }
 
 // Condition matches a machine when at least one field is set and all set
@@ -163,8 +177,8 @@ func (c *Config) validate(source string, local bool) error {
 	sort.Strings(names)
 	dirs := map[string]string{}
 	for _, name := range names {
-		if name == "" {
-			return fmt.Errorf("%s: optional group name must not be empty", source)
+		if err := ValidateGroupName(name); err != nil {
+			return fmt.Errorf("%s: %w", source, err)
 		}
 		dir := c.Optional[name].DirFor(name)
 		if err := checkRelDir(dir); err != nil {

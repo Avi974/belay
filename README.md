@@ -31,6 +31,8 @@ example/
 
 Optional groups hold packages one level down inside a group directory declared in the config (`[optional.NAME]`, directory `NAME` by default). Their packages behave exactly like the others and count when deciding which directories are shared, but they only deploy when selected explicitly or when a `when` condition adds them to the default selection.
 
+Package names cannot be `links` or start with `optional.`; those names are reserved for config links. An optional group cannot be named `all`, which selects every group in `--with all`.
+
 ## Folding
 
 The layout is decided from the repo, across all packages (default and optional groups), never from what already exists in `$HOME`. A target directory is created real, with its contents linked individually, when any of these holds:

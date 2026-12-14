@@ -94,6 +94,24 @@ when = { os = ["linux"] }`,
 	}
 }
 
+func TestReservedOptionalGroupName(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		parse      func(string) (*manifest.Config, error)
+	}{
+		{"repo", "[optional.all]", manifest.Parse},
+		{"local", "[optional.all]", manifest.ParseLocal},
+		{"project", `[projects."~/demo".optional.all]`, manifest.ParseLocal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.parse(tc.text)
+			if err == nil || !strings.Contains(err.Error(), `optional group "all" is reserved for --with all`) {
+				t.Fatalf("expected reserved group error, got %v", err)
+			}
+		})
+	}
+}
+
 func TestLocalConfig(t *testing.T) {
 	m, err := manifest.ParseLocal(`
 repo = "~/code/dotfiles"

@@ -324,6 +324,44 @@ func TestGroupNameCollision(t *testing.T) {
 	}
 }
 
+func TestReservedPackageNames(t *testing.T) {
+	for _, parent := range []string{"", "demo"} {
+		for _, name := range []string{"links", "optional.demo"} {
+			t.Run(filepath.Join(parent, name), func(t *testing.T) {
+				repo, _ := setup(t)
+				write(t, filepath.Join(repo, parent, name, "dot-example"), "example")
+				cfg := &manifest.Config{Optional: map[string]manifest.Group{"demo": {}}}
+				_, err := plan.Discover(repo, cfg)
+				if err == nil || !strings.Contains(err.Error(), `package "`+name+`" is reserved for config links`) {
+					t.Fatalf("expected reserved package error, got %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestDiscoveryAllowsUnreservedNames(t *testing.T) {
+	repo, _ := setup(t)
+	for _, name := range []string{"all", "optional", "links-extra"} {
+		write(t, filepath.Join(repo, name, "dot-example"), "example")
+	}
+	mkdir(t, filepath.Join(repo, "links")) // Not a package without a dot-* entry.
+	got, err := plan.Names(repo, manifest.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, got, []string{"all", "links-extra", "optional"})
+}
+
+func TestDiscoveryRejectsReservedGroupName(t *testing.T) {
+	repo, _ := setup(t)
+	cfg := &manifest.Config{Optional: map[string]manifest.Group{"all": {}}}
+	_, err := plan.Discover(repo, cfg)
+	if err == nil || !strings.Contains(err.Error(), `optional group "all" is reserved for --with all`) {
+		t.Fatalf("expected reserved group error, got %v", err)
+	}
+}
+
 func TestDuplicatePackageAcrossGroups(t *testing.T) {
 	repo, home := setup(t)
 	write(t, filepath.Join(repo, "x", "demo", "dot-config", "demo", "a"), "a")

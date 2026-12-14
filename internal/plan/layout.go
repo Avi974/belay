@@ -93,11 +93,17 @@ func discover(fsys *overlay, repo string, groups map[string]manifest.Group) ([]P
 	}
 	sort.Strings(groupNames)
 	for _, name := range groupNames {
+		if err := manifest.ValidateGroupName(name); err != nil {
+			return nil, err
+		}
 		groupDirs[filepath.Join(repo, groups[name].DirFor(name))] = true
 	}
 	var pkgs []Package
 	names := map[string]string{}
 	add := func(name, dir, group string) error {
+		if (owner{name: name}).isConfig() {
+			return fmt.Errorf("package %q is reserved for config links", name)
+		}
 		if _, ok := groups[name]; ok {
 			return fmt.Errorf("package %q has the same name as an optional group", name)
 		}
@@ -666,7 +672,7 @@ func (l *layout) selectPackages(specs []RepoSpec, cliWith, cliNames []string) (m
 			groups = append(append([]string{}, specs[ri].With...), cliWith...)
 		}
 		for _, group := range groups {
-			if group == "all" {
+			if group == manifest.AllGroups {
 				for _, p := range l.pkgs {
 					if p.Repo == ri && p.Group != "" {
 						selected[owner{repo: ri, name: p.Name}] = true
