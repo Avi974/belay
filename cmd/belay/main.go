@@ -51,6 +51,7 @@ Flags:
       --adopt              adopt existing real files and directories into the
                            repo instead of conflicting
   -q, --quiet              only print changes and errors
+      --json               print the deployment plan or result as JSON
       --names              print package and group names (for completion)
       --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
@@ -104,6 +105,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		noPrune     bool
 		adopt       bool
 		quiet       bool
+		jsonOutput  bool
 		namesOnly   bool
 		showVer     bool
 		color       string
@@ -123,6 +125,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&adopt, "adopt", false, "adopt existing targets into the repo")
 	fs.BoolVar(&quiet, "q", false, "quiet")
 	fs.BoolVar(&quiet, "quiet", false, "quiet")
+	fs.BoolVar(&jsonOutput, "json", false, "print the deployment plan or result as JSON")
 	fs.BoolVar(&namesOnly, "names", false, "print package and group names")
 	fs.StringVar(&color, "color", string(colorAuto), "color output: auto, always, never")
 	fs.BoolVar(&showVer, "version", false, "print version")
@@ -131,6 +134,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if jsonOutput && (status || namesOnly || showVer) {
+		fmt.Fprintln(stderr, "belay: --json is only for deployment and --check, not status, --names, or --version")
 		return 2
 	}
 	if showVer {
@@ -221,6 +228,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fail(err.Error())
 		return 2
+	}
+	if jsonOutput {
+		return deployJSON(stdout, fail, roots, p, check)
 	}
 	return deploy(stdout, stderr, out, errs, home, roots, p, check, quiet)
 }

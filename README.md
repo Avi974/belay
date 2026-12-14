@@ -138,6 +138,7 @@ belay completion (zsh|bash|fish)
       --adopt              adopt existing real files and directories into the
                            repo instead of conflicting
   -q, --quiet              only print changes and errors
+      --json               print the deployment plan or result as JSON
       --names              print package and group names (for completion)
       --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
@@ -148,6 +149,25 @@ Positional names or profile `packages` replace the default selection. Groups fro
 Output is one line per action: `+` create, `~` relink or migrate, `>` adopt, `-` prune, `!` conflict, `?` missing source (no-op). On a terminal the markers are colored (green create, yellow relink, cyan adopt, magenta prune, red conflict, dim missing) and the detail in parentheses is dimmed; `--color always` or `never` overrides the detection, and `NO_COLOR` or `TERM=dumb` disables auto color.
 
 Exit codes: `0` ok or in sync, `1` changes pending (`--check`), `2` conflicts or errors. See below for `status`.
+
+### Machine-readable output
+
+Use `belay --check --json` to preview changes without writing files, or `belay --json` to apply them and report the result. Both write one JSON object to stdout:
+
+```json
+{
+  "mode": "check",
+  "actions": [{"type": "create", "target": "/home/demo/.vimrc", "source": "/home/demo/dotfiles/vim/dot-vimrc", "detail": ""}],
+  "summary": {"changes": 1, "applied": 0, "conflicts": 0, "errors": 0},
+  "errors": []
+}
+```
+
+`mode` is `check` or `apply`. `actions` is the ordered plan in both modes, not a list of successful operations. Each action has a `type` (`create`, `relink`, `migrate`, `replace`, `adopt`, `prune`, `conflict`, or `missing`), an absolute `target`, an absolute `source` when applicable, and a human-readable `detail`. An inapplicable source or detail is an empty string.
+
+`summary.changes` counts planned change actions, excluding conflicts and missing-source no-ops. `summary.applied` counts change actions that completed successfully (always zero with `--check`). `summary.conflicts` counts planned conflicts; `summary.errors` counts apply failures, whose messages appear in the top-level `errors` array. Empty arrays are `[]`. Exit codes are unchanged: check mode returns `1` for pending changes, and either mode can return `2` with a valid report. If arguments, configuration, or planning fail before a report can be produced, belay writes the diagnostic to stderr instead.
+
+`--quiet` and `--color` do not alter the JSON. `--json` is not supported with `status`, `--names`, or `--version`.
 
 ## Inspecting a deployment
 

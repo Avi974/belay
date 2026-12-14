@@ -11,6 +11,13 @@ func TestCompletionScripts(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("completion %s = %d, want 0 (stderr=%q)", shell, code, stderr)
 		}
+		jsonFlag := "--json"
+		if shell == "fish" {
+			jsonFlag = "-l json"
+		}
+		if !strings.Contains(out, jsonFlag) {
+			t.Errorf("completion %s missing --json", shell)
+		}
 		if !strings.Contains(out, "belay") || !strings.Contains(out, "--names") || !strings.Contains(out, "status") {
 			t.Errorf("completion %s output looks wrong: %q", shell, out)
 		}

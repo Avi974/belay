@@ -12,6 +12,8 @@ _belay() {
   names=$(belay --names 2>/dev/null)
   flags="-C --dir --home -w --with -p --profile --local-config --no-local --check --no-prune --adopt --quiet --names --color --version --help"
 
+  [[ ${COMP_WORDS[1]} == status ]] || flags+=" --json"
+
   case $prev in
     -C|--dir|--home) COMPREPLY=($(compgen -d -- "$cur")); return ;;
     --local-config) COMPREPLY=($(compgen -f -- "$cur")); return ;;
