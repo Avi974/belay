@@ -107,6 +107,13 @@ func TestExitCodes(t *testing.T) {
 	if !strings.Contains(out, "! ~/.config/nvim") {
 		t.Fatalf("conflict not reported: %q", out)
 	}
+	if !strings.Contains(out, "belay: 1 conflicts") {
+		t.Fatalf("conflict summary missing: %q", out)
+	}
+	code, out, _ = exec(t, append(common, "--check", "-q")...)
+	if code != 2 || strings.Contains(out, "belay: 1 conflicts") {
+		t.Fatalf("quiet conflict check = %d %q", code, out)
+	}
 	code, _, _ = exec(t, common...)
 	if code != 2 {
 		t.Fatalf("apply conflict = %d, want 2", code)

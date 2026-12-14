@@ -218,6 +218,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if check {
 		switch {
 		case p.HasConflicts():
+			if !quiet {
+				fmt.Fprintf(stdout, "belay: %s conflicts\n", out.count(conflictCount(p.Actions), sgrRed))
+			}
 			return 2
 		case p.HasChanges():
 			if !quiet {
@@ -244,6 +247,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	return 0
+}
+
+// conflictCount reports how many planned actions cannot be applied because the
+// target already holds different content. A check reports it the way it reports
+// pending changes and a clean run, so every outcome ends with a summary line.
+func conflictCount(actions []plan.Action) int {
+	n := 0
+	for _, a := range actions {
+		if a.IsConflict() {
+			n++
+		}
+	}
+	return n
 }
 
 // localConfigPath returns the local config file: the flag, else
