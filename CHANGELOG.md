@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/sfrieds3/belay/compare/v0.5.0...v0.5.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* reject reserved package and optional group names ([#38](https://github.com/sfrieds3/belay/issues/38)) ([31f8108](https://github.com/sfrieds3/belay/commit/31f8108b57023e8d0932d9e2d8be6e7e5817438e))
+
 ## [0.5.0](https://github.com/sfrieds3/belay/compare/v0.4.3...v0.5.0) (2026-12-14)
 
 
