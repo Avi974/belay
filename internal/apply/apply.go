@@ -79,11 +79,6 @@ func link(target, source string, replace bool, roots []string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	if replace {
-		if err := os.Remove(target); err != nil {
-			return err
-		}
-	}
 	dest := source
 	if withinAny(source, roots) {
 		rel, err := filepath.Rel(filepath.Dir(target), source)
@@ -92,7 +87,34 @@ func link(target, source string, replace bool, roots []string) error {
 		}
 		dest = rel
 	}
+	if replace {
+		return relink(target, dest)
+	}
 	return os.Symlink(dest, target)
+}
+
+// relink stages the new link on the same filesystem, then replaces the old
+// link in one rename. dest is already relative to the final link's location
+// when needed; it doesn't need to resolve in the staging directory.
+func relink(target, dest string) error {
+	dir, err := os.MkdirTemp(filepath.Dir(target), ".belay-relink-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+
+	tmp := filepath.Join(dir, "link")
+	if err := os.Symlink(dest, tmp); err != nil {
+		return err
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("refusing to relink non-symlink")
+	}
+	return os.Rename(tmp, target)
 }
 
 // withinAny reports whether path is inside any root, lexically.

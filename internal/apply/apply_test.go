@@ -177,6 +177,44 @@ func TestLinkRelativeInsideRepo(t *testing.T) {
 	}
 }
 
+func TestRelink(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, want string
+		stale, fails       bool
+	}{
+		{name: "repo source", source: "repo/new", want: "../repo/new"},
+		{name: "invalid source", source: "repo/bad\x00name", want: "../repo/old", fails: true},
+		{name: "stale target", source: "repo/new", stale: true, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "home")
+			target := filepath.Join(home, ".demo")
+			if tc.stale {
+				write(t, target, "keep me")
+			} else {
+				symlink(t, filepath.FromSlash("../repo/old"), target)
+			}
+
+			res := Run([]plan.Action{{Type: plan.Relink, Target: target, Source: filepath.Join(root, tc.source)}}, []string{filepath.Join(root, "repo")})
+			if (len(res.Errors) != 0) != tc.fails {
+				t.Fatalf("relink = %+v, want failure: %t", res, tc.fails)
+			}
+			if tc.stale {
+				if got := readFile(t, target); got != "keep me" {
+					t.Fatalf("target = %q, want original file", got)
+				}
+			} else if dest, err := os.Readlink(target); err != nil || dest != filepath.FromSlash(tc.want) {
+				t.Fatalf("readlink = %q, %v; want %q", dest, err, tc.want)
+			}
+			entries, err := os.ReadDir(home)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("home entries = %v, %v; want only the target", entries, err)
+			}
+		})
+	}
+}
+
 func TestMissingIsNoop(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "home", ".m")
