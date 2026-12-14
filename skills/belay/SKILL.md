@@ -62,8 +62,10 @@ means; the local config picks it.
 # <repo>/.belay/config.toml
 [profiles.work]
 with = ["work"]       # optional groups
-packages = ["nvim"]   # optional positional restriction
+packages = ["nvim"]   # replaces the default selection
 ```
+
+This selects `nvim` plus the `work` group, without selecting the other default packages.
 
 ```toml
 # ~/.config/belay/config.toml

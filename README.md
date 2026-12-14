@@ -64,10 +64,10 @@ dir = "personal"       # repo-relative, default the group name
 
 [profiles.work]        # named selection, applied when the profile is active
 with = ["work"]        # optional groups to deploy
-packages = ["nvim"]    # optional positional restriction
+packages = ["nvim"]    # replaces the default selection; with still adds groups
 ```
 
-Link targets are `~/...` or absolute. Sources are `~/...` (relative to the target home), absolute, or repo-relative. The parent directory of every link target is created real, so a link is never buried inside a whole-directory package link, and a config link counts for folding even when its group is not selected. Top-level `[links]` deploy on ordinary runs but not when positional names restrict the run; a group's `links` deploy when that group is selected (by `-w` or by name). A target may belong to only one owner: a duplicate across `[links]`, groups, or packages is an error naming both.
+Link targets are `~/...` or absolute. Sources are `~/...` (relative to the target home), absolute, or repo-relative. The parent directory of every link target is created real, so a link is never buried inside a whole-directory package link, and a config link counts for folding even when its group is not selected. Top-level `[links]` deploy with the default selection, but not when positional names or profile `packages` replace it; a group's `links` deploy when that group is selected (by `-w` or by name). A target may belong to only one owner: a duplicate across `[links]`, groups, or packages is an error naming both.
 
 A config link whose source is missing is reported as `? TARGET (source missing: SOURCE)` and changes nothing (not an error, and not a pending change). An existing symlink at the target that points elsewhere is relinked, even a foreign one; a real file or directory is a conflict and is left untouched. Links with a source inside the repo are stored relative, others absolute. Belay is stateless: removing an outside-repo link from the config simply stops managing it (nothing is pruned, since pruning only removes repo-pointing symlinks; a source inside another repo of the run counts as repo-pointing).
 
@@ -137,7 +137,7 @@ belay completion (zsh|bash|fish)
       --version            print the version
 ```
 
-Positional names restrict the run to exactly those packages or optional groups; unknown names are errors.
+Positional names or profile `packages` replace the default selection. Groups from `--with` or a profile’s `with` list are added whether the selection is default or explicit. For example, `belay -w work nvim` selects `nvim` and the `work` group, not the other default packages. Unknown names are errors.
 
 Output is one line per action: `+` create, `~` relink or migrate, `>` adopt, `-` prune, `!` conflict, `?` missing source (no-op). On a terminal the markers are colored (green create, yellow relink, cyan adopt, magenta prune, red conflict, dim missing) and the detail in parentheses is dimmed; `--color always` or `never` overrides the detection, and `NO_COLOR` or `TERM=dumb` disables auto color.
 

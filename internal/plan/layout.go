@@ -600,8 +600,8 @@ func (l *layout) groupPackages(ri int, group string, selected map[owner]bool) {
 // Command-line names and groups are global: they apply to every repo and are
 // an error only when no repo has them. A repo's own RepoSpec selections come
 // from its profile and restrict only that repo; repos without them keep their
-// defaults. Positional names (packages or groups) restrict a repo to exactly
-// those; otherwise the default group plus every --with group deploys.
+// defaults. Explicit names (packages or groups) replace the default selection;
+// groups from --with and the profile's with list are additive either way.
 func (l *layout) selectPackages(specs []RepoSpec, cliWith, cliNames []string) (map[owner]bool, error) {
 	selected := map[owner]bool{}
 	matchedNames := map[string]bool{}
@@ -632,15 +632,15 @@ func (l *layout) selectPackages(specs []RepoSpec, cliWith, cliNames []string) (m
 					matchedNames[name] = true
 				}
 			}
-			continue
+		} else {
+			for _, p := range l.pkgs {
+				if p.Repo == ri && p.Group == "" {
+					selected[owner{repo: ri, name: p.Name}] = true
+				}
+			}
+			selected[owner{repo: ri, name: defaultLinksOwner}] = true
 		}
 
-		for _, p := range l.pkgs {
-			if p.Repo == ri && p.Group == "" {
-				selected[owner{repo: ri, name: p.Name}] = true
-			}
-		}
-		selected[owner{repo: ri, name: defaultLinksOwner}] = true
 		groups := cliWith
 		if ri < len(specs) {
 			groups = append(append([]string{}, specs[ri].With...), cliWith...)

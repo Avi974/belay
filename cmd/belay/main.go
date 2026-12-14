@@ -53,7 +53,8 @@ Flags:
       --color WHEN         color output: auto, always, never (default auto)
       --version            print the version
 
-Positional names restrict the run to exactly those packages or groups.
+Positional names or profile packages replace the default selection.
+Groups from --with or a profile's with list are added to that selection.
 
 Exit codes: 0 ok, 1 changes pending (--check), 2 conflicts or errors.
 `

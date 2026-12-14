@@ -5,7 +5,7 @@
 
 complete -c belay -s C -l dir -d 'repo root' -r -a '(__fish_complete_directories)'
 complete -c belay -l home -d 'target home' -r -a '(__fish_complete_directories)'
-complete -c belay -s w -l with -d 'deploy an optional group' -r -a '(belay --names 2>/dev/null; echo all)'
+complete -c belay -s w -l with -d 'add an optional group to the selection' -r -a '(belay --names 2>/dev/null; echo all)'
 complete -c belay -s p -l profile -d 'active profile' -r
 complete -c belay -l local-config -d 'local config file' -r -F
 complete -c belay -l no-local -d 'skip the local config'

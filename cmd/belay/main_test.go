@@ -223,6 +223,57 @@ func TestFlags(t *testing.T) {
 	}
 }
 
+func TestPackagesWithOptionalGroups(t *testing.T) {
+	repo, home := setupCLI(t)
+	write(t, filepath.Join(repo, "extras", "config"), "config")
+	write(t, filepath.Join(repo, ".belay", "config.toml"), `
+[links]
+"~/.default.conf" = "extras/config"
+
+[optional.personal]
+[optional.work.links]
+"~/.work.conf" = "extras/config"
+
+[profiles.work]
+with = ["work"]
+packages = ["nvim"]
+`)
+	for _, tt := range []struct {
+		name     string
+		args     []string
+		personal bool
+	}{
+		{name: "CLI selection", args: []string{"-w", "work", "nvim"}},
+		{name: "profile selection", args: []string{"-p", "work"}},
+		{name: "all optional groups", args: []string{"--with", "all", "nvim"}, personal: true},
+		{name: "CLI extends profile", args: []string{"-p", "work", "-w", "personal"}, personal: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out, stderr := exec(t, append([]string{"-C", repo, "--home", home, "-n"}, tt.args...)...)
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1; stdout: %q; stderr: %q", code, out, stderr)
+			}
+			for target, want := range map[string]bool{
+				"~/.config/nvim":  true,
+				"~/.config/mine2": true,
+				"~/.work.conf":    true,
+				"~/.config/git":   false,
+				"~/.default.conf": false,
+				"~/.config/mine":  tt.personal,
+			} {
+				if got := strings.Contains(out, "+ "+target+"\n"); got != want {
+					t.Errorf("planned create for %s = %t, want %t; output: %q", target, got, want, out)
+				}
+			}
+		})
+	}
+
+	code, _, stderr := exec(t, "-C", repo, "--home", home, "-n", "-w", "nope", "nvim")
+	if code != 2 || !strings.Contains(stderr, `unknown optional group "nope"`) {
+		t.Fatalf("unknown group with a positional package = %d %q", code, stderr)
+	}
+}
+
 func TestLocalConfigMerge(t *testing.T) {
 	repo, home := setupCLI(t)
 	write(t, filepath.Join(repo, "local-personal", "mine3", "dot-config", "mine3", "x"), "mine3")

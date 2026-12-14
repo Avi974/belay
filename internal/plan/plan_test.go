@@ -922,19 +922,20 @@ func TestMultiRepoSelectionIsPerRepo(t *testing.T) {
 	repoA, repoB := t.TempDir(), t.TempDir()
 	write(t, filepath.Join(repoA, "nvim", "dot-nvimrc"), "a")
 	write(t, filepath.Join(repoA, "other", "dot-other"), "a")
+	write(t, filepath.Join(repoA, "work", "demo", "dot-demo"), "a")
 	write(t, filepath.Join(repoB, "git", "dot-gitconfig"), "b")
+	write(t, filepath.Join(repoB, "work", "extra", "dot-extra"), "b")
 
-	cfgA, _ := manifest.Parse("")
-	cfgB, _ := manifest.Parse("")
+	cfg, _ := manifest.Parse("[optional.work]")
 	p, err := plan.Build(plan.Options{Repos: []plan.RepoSpec{
-		{Root: repoA, Config: cfgA, Packages: []string{"nvim"}},
-		{Root: repoB, Config: cfgB},
+		{Root: repoA, Config: cfg, Packages: []string{"nvim"}, With: []string{"work"}},
+		{Root: repoB, Config: cfg},
 	}, Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Repo A is restricted by its profile; repo B keeps its defaults.
-	want(t, names(p, home), []string{"create ~/.gitconfig", "create ~/.nvimrc"})
+	// Repo A selects nvim and its work group; repo B keeps only its defaults.
+	want(t, names(p, home), []string{"create ~/.demo", "create ~/.gitconfig", "create ~/.nvimrc"})
 }
 
 func adoptOpt(o *buildOpts) { o.Adopt = true }
