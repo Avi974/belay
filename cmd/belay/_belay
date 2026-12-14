@@ -28,7 +28,8 @@ _belay() {
     if [[ ${words[2]} == -?* ]]; then
       _values -s ' ' 'flag' $flags
     else
-      _describe -t command 'command' '(completion:print a shell completion script)'
+      local -a commands=('completion:print a shell completion script' 'status:inspect deployed links without changing files')
+      _describe -t command 'command' commands
       _describe -t name 'package or group' names
     fi
     return

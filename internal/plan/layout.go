@@ -680,10 +680,33 @@ func (l *layout) selectPackages(specs []RepoSpec, cliWith, cliNames []string) (m
 	return selected, nil
 }
 
-// isRealDir reports whether target is a real directory on disk (not a symlink).
-func isRealDir(target string) bool {
-	info, err := os.Lstat(target)
-	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+// directoryScan checks ancestors first, so directory scans never cross a
+// symlink beneath home. The requested home itself is the scan's trusted root.
+type directoryScan struct {
+	home    string
+	checked map[string]bool
+}
+
+func (s directoryScan) real(dir string) (bool, error) {
+	if real, seen := s.checked[dir]; seen {
+		return real, nil
+	}
+	stat := os.Stat
+	if dir != s.home {
+		real, err := s.real(filepath.Dir(dir))
+		if err != nil || !real {
+			s.checked[dir] = false
+			return false, err
+		}
+		stat = os.Lstat
+	}
+	info, err := stat(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	real := err == nil && info.IsDir()
+	s.checked[dir] = real
+	return real, nil
 }
 
 // listDir returns the direct entries of a real directory.

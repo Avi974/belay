@@ -122,6 +122,18 @@ func Names(repo string, cfg *manifest.Config) ([]string, error) {
 
 // Build computes the plan for the selected packages of every repo.
 func Build(opts Options) (*Plan, error) {
+	p, err := newPlanner(opts)
+	if err != nil {
+		return nil, err
+	}
+	actions, err := p.actions()
+	if err != nil {
+		return nil, err
+	}
+	return &Plan{Actions: actions, Packages: p.l.pkgs}, nil
+}
+
+func newPlanner(opts Options) (*planner, error) {
 	if len(opts.Repos) == 0 {
 		return nil, fmt.Errorf("at least one repo is required")
 	}
@@ -156,7 +168,7 @@ func Build(opts Options) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &planner{
+	return &planner{
 		l:         l,
 		home:      home,
 		repos:     l.repos,
@@ -169,12 +181,7 @@ func Build(opts Options) (*Plan, error) {
 		adopt:     opts.Adopt,
 		noPrune:   opts.NoPrune,
 		skipPrune: map[string]bool{},
-	}
-	actions, err := p.actions()
-	if err != nil {
-		return nil, err
-	}
-	return &Plan{Actions: actions, Packages: l.pkgs}, nil
+	}, nil
 }
 
 type planner struct {
@@ -403,10 +410,10 @@ func (p *planner) canReplace(target string) (bool, error) {
 	return ok && err == nil, err
 }
 
-func (p *planner) prune() ([]Action, error) {
+func (p *planner) pruneRoots() []string {
 	roots := map[string]bool{p.home: true}
 	for target, n := range p.l.nodes {
-		if !n.isDir || !p.l.real[target] {
+		if !n.isDir || !p.l.real[target] || !pathWithin(target, p.home) {
 			continue
 		}
 		for o := range n.pkgs {
@@ -421,13 +428,22 @@ func (p *planner) prune() ([]Action, error) {
 		sorted = append(sorted, root)
 	}
 	sort.Strings(sorted)
+	return sorted
+}
+
+func (p *planner) prune() ([]Action, error) {
 	seen := map[string]bool{}
 	var actions []Action
-	for _, root := range sorted {
+	dirs := directoryScan{home: p.home, checked: map[string]bool{}}
+	for _, root := range p.pruneRoots() {
 		if p.underMigrating(root) || underAny(root, p.replacing) || underAny(root, p.adopting) {
 			continue
 		}
-		if !isRealDir(root) {
+		real, err := dirs.real(root)
+		if err != nil {
+			return nil, err
+		}
+		if !real {
 			continue
 		}
 		entries, err := listDir(root)

@@ -24,7 +24,7 @@ _belay() {
     if [[ $cur == -* ]]; then
       COMPREPLY=($(compgen -W "$flags" -- "$cur"))
     else
-      COMPREPLY=($(compgen -W "completion $names" -- "$cur"))
+      COMPREPLY=($(compgen -W "completion status $names" -- "$cur"))
     fi
     return
   fi

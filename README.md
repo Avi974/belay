@@ -114,6 +114,7 @@ Machine-specific links are expected to differ. A `[links]` entry whose source is
 
 ```
 belay [flags] [PACKAGE|GROUP...]
+belay status [flags] [PACKAGE|GROUP...]
 belay completion (zsh|bash|fish)
 
   -C, --dir DIR            repo root to run (repeatable; default: the repos in
@@ -141,7 +142,19 @@ Positional names or profile `packages` replace the default selection. Groups fro
 
 Output is one line per action: `+` create, `~` relink or migrate, `>` adopt, `-` prune, `!` conflict, `?` missing source (no-op). On a terminal the markers are colored (green create, yellow relink, cyan adopt, magenta prune, red conflict, dim missing) and the detail in parentheses is dimmed; `--color always` or `never` overrides the detection, and `NO_COLOR` or `TERM=dumb` disables auto color.
 
-Exit codes: `0` ok or in sync, `1` changes pending (`--check` only), `2` conflicts or errors.
+Exit codes: `0` ok or in sync, `1` changes pending (`--check`), `2` conflicts or errors. See below for `status`.
+
+## Inspecting a deployment
+
+`belay status` is read-only. It lists installed links by repo and package (including `[links]` and optional-group links) and shows what would need to change to match the selected deployment. Use it to preview a different repo set or profile:
+
+```sh
+belay status -C ~/dotfiles -C ~/work-dotfiles --profile work
+```
+
+The inventory covers every package of the supplied repos, including packages not selected by the profile or positional names. A healthy unselected link is not drift. Status checks direct entries in home and in directories from the computed layout, without descending through symlinks under home. It reports foreign links in those layout directories and at planned paths, not unrelated symlinks directly in home. Outside home it checks only explicit config link targets. Links into repos omitted from the run are foreign; healthy foreign links are informational unless they block the plan.
+
+The action list uses the same repo, profile, package, and group selection as deployment, and respects `--no-prune`. `--adopt` does not hide conflicts in status, and `--quiet` hides healthy managed links and the summary. Exit codes: `0` in sync, `1` drift, dangling links, or missing config sources, `2` conflicts or errors. To deploy a package named `status`, use `belay -- status`.
 
 ## Completion
 

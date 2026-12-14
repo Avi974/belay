@@ -19,5 +19,6 @@ complete -c belay -l version -d 'print the version'
 complete -c belay -s h -l help -d 'show help'
 
 complete -c belay -f -a completion -d 'print a shell completion script'
+complete -c belay -f -a status -n '__fish_is_first_arg' -d 'inspect deployed links without changing files'
 complete -c belay -f -a 'zsh bash fish' -n '__fish_seen_subcommand_from completion'
 complete -c belay -f -a '(belay --names 2>/dev/null)'

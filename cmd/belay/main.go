@@ -30,6 +30,7 @@ config can add repos, scope overrides per repo, and pick a profile.
 
 Usage:
   belay [flags] [PACKAGE|GROUP...]
+  belay status [flags] [PACKAGE|GROUP...]
   belay completion (zsh|bash|fish)
 
 Flags:
@@ -55,8 +56,10 @@ Flags:
 
 Positional names or profile packages replace the default selection.
 Groups from --with or a profile's with list are added to that selection.
+Status reports installed links and deployment issues without changing files.
 
-Exit codes: 0 ok, 1 changes pending (--check), 2 conflicts or errors.
+Exit codes: 0 ok, 1 changes pending (--check) or drift/broken links (status),
+2 conflicts or errors.
 `
 
 // stringList is a repeatable string flag.
@@ -81,6 +84,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	status := len(args) > 0 && args[0] == "status"
+	if status {
+		args = args[1:]
+	}
 	fs := flag.NewFlagSet("belay", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usageText) }
@@ -205,12 +212,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for i, r := range runs {
 		specs[i] = plan.RepoSpec{Root: r.Root, Config: r.Config, With: r.With, Packages: r.Packages}
 	}
-	p, err := plan.Build(plan.Options{Repos: specs, Home: home, With: with, Packages: fs.Args(), NoPrune: noPrune, Adopt: adopt})
+	opts := plan.Options{Repos: specs, Home: home, With: with, Packages: fs.Args(), NoPrune: noPrune, Adopt: adopt}
+	if status {
+		return runStatus(stdout, out, fail, opts, quiet)
+	}
+	p, err := plan.Build(opts)
 	if err != nil {
 		fail(err.Error())
 		return 2
 	}
+	return deploy(stdout, stderr, out, errs, home, roots, p, check, quiet)
+}
 
+func deploy(stdout, stderr io.Writer, out, errs painter, home string, roots []string, p *plan.Plan, check, quiet bool) int {
 	for _, a := range p.Actions {
 		fmt.Fprintln(stdout, formatAction(a, home, out))
 	}
