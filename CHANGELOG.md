@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/sfrieds3/belay/compare/v0.4.1...v0.4.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* combine named packages with optional groups ([#28](https://github.com/sfrieds3/belay/issues/28)) ([7439226](https://github.com/sfrieds3/belay/commit/7439226b637a99d55d7174ea78e8dd6ee76bffe5))
+
 ## [0.4.1](https://github.com/sfrieds3/belay/compare/v0.4.0...v0.4.1) (2026-12-14)
 
 
