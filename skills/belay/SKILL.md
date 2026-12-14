@@ -97,6 +97,14 @@ Links into external checkouts differ per machine; a missing source is skipped
 or file, at an exact path. The parent is created real, so it is never buried in a
 package's whole-dir link. Group-scoped links go under `[optional.NAME.links]`.
 
+**Bring one existing file under management:** `belay add PATH PACKAGE` moves a
+file or directory from home into the package with `dot-` renaming
+(`~/.config/foo` -> `PACKAGE/dot-config/foo`), creating the package if needed,
+then links it back. Preview with `belay add -n PATH PACKAGE`. Nothing moves if
+the package's plan has a conflict; when a lone package would link a parent like
+`~/.config` whole, add `shared = ["~/.config"]` first. Use `--adopt` instead to
+pull in many existing files at once.
+
 ## Guardrails
 
 - Show the `-n` plan before writing to a user's home or editing their config.

@@ -32,6 +32,7 @@ scope overrides per repo, and pick a profile.
 Usage:
   belay [flags] [PACKAGE|GROUP...]
   belay status [flags] [PACKAGE|GROUP...]
+  belay add [flags] PATH PACKAGE
   belay completion (zsh|bash|fish)
 
 Flags:
@@ -59,6 +60,8 @@ Flags:
 Positional names or profile packages replace the default selection.
 Groups from --with or a profile's with list are added to that selection.
 Status reports installed links and deployment issues without changing files.
+Add moves one file or directory from home into a package (dot- renamed) and
+links it; see belay add --help.
 
 Exit codes: 0 ok, 1 changes pending (--check) or drift/broken links (status),
 2 conflicts or errors.
@@ -84,6 +87,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return 0
+	}
+	if len(args) > 0 && args[0] == "add" {
+		return cmdAdd(args[1:], stdout, stderr)
 	}
 
 	status := len(args) > 0 && args[0] == "status"

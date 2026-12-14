@@ -188,3 +188,22 @@ func TestMissingIsNoop(t *testing.T) {
 		t.Fatalf("missing action created %s: %v", target, err)
 	}
 }
+
+func TestAdoptMissingSourceMovesWhole(t *testing.T) {
+	root := t.TempDir()
+	repo, home := filepath.Join(root, "repo"), filepath.Join(root, "home")
+	target := filepath.Join(home, ".config", "demo")
+	source := filepath.Join(repo, "demo", "dot-config", "demo")
+	write(t, filepath.Join(target, "a.conf"), "a")
+
+	res := Run([]plan.Action{{Type: plan.Adopt, Target: target, Source: source}}, []string{repo})
+	if len(res.Errors) > 0 || res.Applied != 1 {
+		t.Fatalf("adopt = %+v", res)
+	}
+	if readFile(t, filepath.Join(source, "a.conf")) != "a" {
+		t.Fatal("target not moved into the missing source")
+	}
+	if info, err := os.Lstat(target); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("target not linked: %v %v", info, err)
+	}
+}

@@ -65,6 +65,7 @@ type layout struct {
 	real     map[string]bool
 	links    map[string]linkEntry // every placement the full layout makes
 	config   []configLink
+	fs       *overlay // repo reads, with any pending move applied
 }
 
 type linkEntry struct {
@@ -84,7 +85,7 @@ func groupLinksOwner(group string) string { return "optional." + group }
 // with at least one dot-* entry (excluding every optional group's directory),
 // plus the same one level down inside each optional group's directory. A
 // group directory need not exist.
-func discover(repo string, groups map[string]manifest.Group) ([]Package, error) {
+func discover(fsys *overlay, repo string, groups map[string]manifest.Group) ([]Package, error) {
 	groupNames := make([]string, 0, len(groups))
 	groupDirs := map[string]bool{}
 	for name := range groups {
@@ -108,7 +109,7 @@ func discover(repo string, groups map[string]manifest.Group) ([]Package, error) 
 		return nil
 	}
 	scan := func(parent, group string) error {
-		entries, err := os.ReadDir(parent)
+		entries, err := fsys.readDir(parent)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -123,7 +124,7 @@ func discover(repo string, groups map[string]manifest.Group) ([]Package, error) 
 			if group == "" && groupDirs[dir] {
 				continue
 			}
-			ok, err := hasDotEntry(dir)
+			ok, err := hasDotEntry(fsys, dir)
 			if err != nil {
 				return err
 			}
@@ -148,8 +149,8 @@ func discover(repo string, groups map[string]manifest.Group) ([]Package, error) 
 	return pkgs, nil
 }
 
-func hasDotEntry(dir string) (bool, error) {
-	entries, err := os.ReadDir(dir)
+func hasDotEntry(fsys *overlay, dir string) (bool, error) {
+	entries, err := fsys.readDir(dir)
 	if err != nil {
 		return false, err
 	}
@@ -250,7 +251,7 @@ func (l *layout) otherOwner(n *node, o owner) owner {
 }
 
 func (l *layout) walk(ri int, pkg, source, target string) error {
-	info, err := os.Lstat(source)
+	info, err := l.fs.lstat(source)
 	if err != nil {
 		return err
 	}
@@ -259,10 +260,10 @@ func (l *layout) walk(ri int, pkg, source, target string) error {
 		if err := l.register(target, source, true, o); err != nil {
 			return err
 		}
-		if _, err := os.Lstat(filepath.Join(source, ".belay-shared")); err == nil {
+		if _, err := l.fs.lstat(filepath.Join(source, ".belay-shared")); err == nil {
 			l.nodes[target].marker = true
 		}
-		entries, err := os.ReadDir(source)
+		entries, err := l.fs.readDir(source)
 		if err != nil {
 			return err
 		}
@@ -344,8 +345,9 @@ type RepoSpec struct {
 
 // buildLayout maps every package of every repo into home and folds the result
 // across all of them.
-func buildLayout(repos []RepoSpec, home string) (*layout, error) {
+func buildLayout(repos []RepoSpec, home string, fsys *overlay) (*layout, error) {
 	l := &layout{
+		fs:       fsys,
 		home:     home,
 		nodes:    map[string]*node{},
 		children: map[string][]string{},
@@ -363,7 +365,7 @@ func buildLayout(repos []RepoSpec, home string) (*layout, error) {
 			groups[name] = true
 		}
 		l.groups = append(l.groups, groups)
-		pkgs, err := discover(rs.Root, cfg.Optional)
+		pkgs, err := discover(fsys, rs.Root, cfg.Optional)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", Abbrev(rs.Root, home), err)
 		}
@@ -372,7 +374,7 @@ func buildLayout(repos []RepoSpec, home string) (*layout, error) {
 		}
 		l.pkgs = append(l.pkgs, pkgs...)
 		for _, pkg := range pkgs {
-			entries, err := os.ReadDir(pkg.Dir)
+			entries, err := fsys.readDir(pkg.Dir)
 			if err != nil {
 				return nil, err
 			}
@@ -399,7 +401,7 @@ func buildLayout(repos []RepoSpec, home string) (*layout, error) {
 		seen[cl.target] = cl.owner
 	}
 	for _, cl := range l.config {
-		info, err := os.Lstat(cl.source)
+		info, err := fsys.lstat(cl.source)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -565,7 +567,7 @@ func (l *layout) requiredDirs(selected map[owner]bool) map[string]bool {
 		if link.config {
 			// A missing source is reported, not deployed: it must not create
 			// the target's parent directories.
-			if _, err := os.Lstat(link.source); err != nil {
+			if _, err := l.fs.lstat(link.source); err != nil {
 				continue
 			}
 		}

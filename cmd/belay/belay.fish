@@ -19,7 +19,36 @@ complete -c belay -l color -d 'color output' -r -a 'auto always never'
 complete -c belay -l version -d 'print the version'
 complete -c belay -s h -l help -d 'show help'
 
-complete -c belay -f -a completion -d 'print a shell completion script'
-complete -c belay -f -a status -n '__fish_is_first_arg' -d 'inspect deployed links without changing files'
+function __belay_add_npos
+    set -l words (commandline -opc)
+    set -l n 0
+    set -l skip 0
+    for w in $words[3..-1]
+        if test $skip -eq 1
+            set skip 0
+        else if contains -- $w -C --dir --home -p --profile --local-config --color
+            set skip 1
+        else if not string match -q -- '-*' $w
+            set n (math $n + 1)
+        end
+    end
+    echo $n
+end
+
+complete -c belay -f -n '__fish_use_subcommand' -a add -d 'move a file into a package and link it'
+complete -c belay -f -n '__fish_use_subcommand' -a completion -d 'print a shell completion script'
+complete -c belay -f -n '__fish_use_subcommand' -a status -d 'inspect deployed links without changing files'
 complete -c belay -f -a 'zsh bash fish' -n '__fish_seen_subcommand_from completion'
-complete -c belay -f -a '(belay --names 2>/dev/null)'
+complete -c belay -F -n '__fish_seen_subcommand_from add; and test (__belay_add_npos) -eq 0'
+function __belay_wants_names
+    if __fish_seen_subcommand_from completion
+        return 1
+    end
+    if __fish_seen_subcommand_from add
+        test (__belay_add_npos) -ge 1
+        return
+    end
+    return 0
+end
+
+complete -c belay -f -a '(belay --names 2>/dev/null)' -n __belay_wants_names

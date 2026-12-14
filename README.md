@@ -106,6 +106,21 @@ Folding covers exactly the repos in the run. Switching repo sets (for example a 
 
 Machine-specific links are expected to differ. A `[links]` entry whose source is missing is reported and skipped, and `[projects."PATH"]` can override a target's source per machine without touching the repo config.
 
+## Adding one file
+
+`belay add PATH PACKAGE` brings a single existing file or directory under management: it moves PATH from home into the package with `dot-` renaming applied (`~/.foo` becomes `PACKAGE/dot-foo`, `~/.config/foo` becomes `PACKAGE/dot-config/foo`), then deploys that package so PATH is linked back.
+
+```sh
+belay add -n ~/.config/demo demo   # preview: prints the plan, moves nothing
+belay add ~/.config/demo demo
+```
+
+- PATH must be a real file or directory inside home whose first component is a dot entry, reached without symlinks. It must not already exist in the package (use `--adopt` to merge into an existing source), and a directory must not contain belay's links, relative symlinks pointing out of it (they would dangle after the move), or `dot-` names.
+- PACKAGE is created as a top-level directory when no repo has it. With several repos, an existing package picks its repo; a new one needs `-C`.
+- The move is planned before it happens: the package is deployed like `belay PACKAGE` (without pruning), and if that plan has any conflict nothing moves. A common one is a new lone package under `~/.config`, which would link `~/.config` whole while it is a real directory; add `shared = ["~/.config"]` to the repo config and retry.
+- Flags: `-C`, `--home`, `-p`, `--local-config`, `--no-local`, `-n`, `-q`, and `--color`, as for a normal run. They may follow PATH and PACKAGE.
+- Exit codes match a normal run: `0` added, `1` would add (`-n`), `2` errors or conflicts.
+
 ## Adopting existing files
 
 `belay --adopt` turns a conflict into a migration: when a planned link target already exists as a real file or directory, belay moves it into the repo at the link's source path and then creates the link. This is stow's `--adopt`, useful for bringing a machine's existing config under management.
@@ -120,6 +135,7 @@ Machine-specific links are expected to differ. A `[links]` entry whose source is
 ```
 belay [flags] [PACKAGE|GROUP...]
 belay status [flags] [PACKAGE|GROUP...]
+belay add [flags] PATH PACKAGE
 belay completion (zsh|bash|fish)
 
   -C, --dir DIR            repo root to run (repeatable; default: the repos in

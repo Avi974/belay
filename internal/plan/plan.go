@@ -69,6 +69,10 @@ type Options struct {
 	// Adopt moves existing real files and directories into their link
 	// sources instead of reporting a conflict.
 	Adopt bool
+	// Pending is a real target about to be added to the repo: the plan reads
+	// its source as already holding the target's contents and adopts the
+	// target (and any real entries below it) instead of conflicting.
+	Pending *Pending
 }
 
 // Plan is an ordered set of actions.
@@ -105,7 +109,7 @@ func Names(repo string, cfg *manifest.Config) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	pkgs, err := discover(repo, cfg.Optional)
+	pkgs, err := discover(nil, repo, cfg.Optional)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +122,15 @@ func Names(repo string, cfg *manifest.Config) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// Discover returns the repo's packages, sorted by name.
+func Discover(repo string, cfg *manifest.Config) ([]Package, error) {
+	repo, err := filepath.Abs(repo)
+	if err != nil {
+		return nil, err
+	}
+	return discover(nil, repo, cfg.Optional)
 }
 
 // Build computes the plan for the selected packages of every repo.
@@ -160,7 +173,7 @@ func newPlanner(opts Options) (*planner, error) {
 	if err != nil {
 		return nil, err
 	}
-	l, err := buildLayout(repos, home)
+	l, err := buildLayout(repos, home, newOverlay(opts.Pending))
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +196,7 @@ func newPlanner(opts Options) (*planner, error) {
 		adopting:  map[string]bool{},
 		adopt:     opts.Adopt,
 		noPrune:   opts.NoPrune,
+		pending:   opts.Pending,
 		skipPrune: map[string]bool{},
 	}, nil
 }
@@ -200,6 +214,7 @@ type planner struct {
 	adopting  map[string]bool
 	adopt     bool
 	noPrune   bool
+	pending   *Pending
 	skipPrune map[string]bool
 }
 
@@ -321,6 +336,9 @@ func (p *planner) linkAction(link linkEntry) (*Action, error) {
 		}
 		return &Action{Type: Relink, Target: target, Source: source}, nil
 	}
+	if p.pending != nil && pathWithin(target, p.pending.Target) {
+		return &Action{Type: Adopt, Target: target, Source: source, Detail: "move target into source"}, nil
+	}
 	if info.IsDir() {
 		if link.isDir {
 			ok, err := p.canReplace(target)
@@ -347,7 +365,7 @@ func (p *planner) linkAction(link linkEntry) (*Action, error) {
 // A real file or directory is still a conflict.
 func (p *planner) configLinkAction(link linkEntry) (*Action, error) {
 	target, source := link.target, link.source
-	sourceInfo, err := os.Lstat(source)
+	sourceInfo, err := p.l.fs.lstat(source)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &Action{Type: Missing, Target: target, Source: source, Detail: "source missing: " + Abbrev(source, p.home)}, nil

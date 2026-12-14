@@ -1151,3 +1151,38 @@ func TestAdoptSkipsOwnLinks(t *testing.T) {
 		t.Fatalf("second run is not a no-op: %v", names(p, home))
 	}
 }
+
+func TestPendingPlansBeforeMove(t *testing.T) {
+	repo, home := setup(t)
+	write(t, filepath.Join(repo, "git", "dot-config", "git", "config"), "git")
+	write(t, filepath.Join(home, ".config", "demo", "a.conf"), "a")
+	target := filepath.Join(home, ".config", "demo")
+	source := filepath.Join(repo, "demo", "dot-config", "demo")
+
+	p, err := plan.Build(plan.Options{
+		Repos:    []plan.RepoSpec{{Root: repo}},
+		Home:     home,
+		Packages: []string{"demo"},
+		Pending:  &plan.Pending{Target: target, Source: source},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// demo shares ~/.config with git, so ~/.config is real and demo's
+	// directory is adopted whole; nothing on disk changed yet.
+	var adopted bool
+	for _, a := range p.Actions {
+		if a.IsConflict() {
+			t.Fatalf("unexpected conflict: %+v", a)
+		}
+		if a.Type == plan.Adopt && a.Target == target && a.Source == source {
+			adopted = true
+		}
+	}
+	if !adopted {
+		t.Fatalf("no adopt of %s: %+v", target, p.Actions)
+	}
+	if _, err := os.Lstat(filepath.Join(repo, "demo")); err == nil {
+		t.Fatal("planning created the package")
+	}
+}

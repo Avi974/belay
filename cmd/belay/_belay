@@ -30,7 +30,7 @@ _belay() {
     if [[ ${words[2]} == -?* ]]; then
       _values -s ' ' 'flag' $flags
     else
-      local -a commands=('completion:print a shell completion script' 'status:inspect deployed links without changing files')
+      local -a commands=('add:move a file into a package and link it' 'completion:print a shell completion script' 'status:inspect deployed links without changing files')
       _describe -t command 'command' commands
       _describe -t name 'package or group' names
     fi
@@ -39,6 +39,28 @@ _belay() {
 
   if [[ ${words[2]} == completion ]]; then
     _values 'shell' zsh bash fish
+    return
+  fi
+
+  if [[ ${words[2]} == add ]]; then
+    if [[ ${words[CURRENT]} == -?* ]]; then
+      _values -s ' ' 'flag' --dir --home -p --profile --local-config --no-local --check --quiet --color --help
+      return
+    fi
+    local -a pos
+    local i
+    for (( i = 3; i < CURRENT; i++ )); do
+      case ${words[i]} in
+        -C|--dir|--home|-p|--profile|--local-config|--color) (( i++ )) ;;
+        -*) ;;
+        *) pos+=(${words[i]}) ;;
+      esac
+    done
+    if (( ${#pos} == 0 )); then
+      _files
+    else
+      _describe -t name 'package' names
+    fi
     return
   fi
 

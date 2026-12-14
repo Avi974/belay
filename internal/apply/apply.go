@@ -153,7 +153,7 @@ func replace(target, source string, roots []string) error {
 }
 
 // adopt moves a real target into its source, then links the target to it. A
-// file target replaces the source file; a directory target is merged into the
+// missing source is created by moving the target there whole. A file target replaces the source file; a directory target is merged into the
 // source directory, where the target's version wins on a name collision (the
 // repo copy is versioned and recoverable, the home copy is not). Symlinks are
 // never adopted, and our own links inside a directory target are dropped
@@ -168,6 +168,16 @@ func adopt(target, source string, roots []string) error {
 		return fmt.Errorf("refusing to adopt a symlink")
 	}
 	sourceInfo, err := os.Lstat(source)
+	if os.IsNotExist(err) {
+		// Nothing in the repo yet (belay add): the target moves in whole.
+		if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
+			return err
+		}
+		if err := os.Rename(target, source); err != nil {
+			return err
+		}
+		return link(target, source, false, roots)
+	}
 	if err != nil {
 		return err
 	}
