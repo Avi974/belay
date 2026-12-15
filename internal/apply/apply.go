@@ -3,6 +3,7 @@ package apply
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -199,7 +200,7 @@ func adopt(target, source string, roots []string) error {
 		if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
 			return err
 		}
-		if err := os.Rename(target, source); err != nil {
+		if err := move(target, source); err != nil {
 			return err
 		}
 		return link(target, source, false, roots)
@@ -227,7 +228,7 @@ func adopt(target, source string, roots []string) error {
 		if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
 			return err
 		}
-		if err := os.Rename(target, source); err != nil {
+		if err := move(target, source); err != nil {
 			return err
 		}
 	}
@@ -298,11 +299,103 @@ func merge(from, to string, roots []string) error {
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if err := os.Rename(src, dst); err != nil {
+		if err := move(src, dst); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// rename is os.Rename, swapped in tests to simulate a move between volumes.
+var rename = os.Rename
+
+// move renames src to dst. A rename cannot cross filesystems, so an EXDEV
+// refusal falls back to copying the tree and removing the source only once the
+// copy is complete, so a failed copy leaves the original in place.
+func move(src, dst string) error {
+	err := rename(src, dst)
+	if err == nil || !crossDevice(err) {
+		return err
+	}
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		// A rename replaces an existing destination; a copy has to clear it
+		// first, or creating a symlink over it fails.
+		if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := copyTree(src, dst); err != nil {
+		return err
+	}
+	return os.RemoveAll(src)
+}
+
+// copyTree copies a file, symlink, or directory tree to dst, preserving modes
+// and recreating symlinks as symlinks rather than following them.
+func copyTree(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		dest, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(dest, dst)
+	case info.IsDir():
+		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+			return err
+		}
+		// MkdirAll is subject to the umask; the copy keeps the source mode.
+		if err := os.Chmod(dst, info.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := copyTree(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return copyFile(src, dst, info.Mode().Perm())
+	}
+}
+
+// copyFile copies src to dst with the given mode.
+func copyFile(src, dst string, mode fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	// O_CREATE applies the umask; the copy keeps the source mode.
+	if err := out.Chmod(mode); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // ownLink reports whether path is a symlink that resolves lexically into one
