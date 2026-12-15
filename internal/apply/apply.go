@@ -317,22 +317,32 @@ func move(src, dst string) error {
 	if err == nil || !crossDevice(err) {
 		return err
 	}
-	info, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		// A rename replaces an existing destination; a copy has to clear it
-		// first, or creating a symlink over it fails.
-		if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+
+	// Stage the copy in dst's own directory, then rename it into place: the
+	// final rename stays on one filesystem, and a copy that fails part way
+	// leaves both the source and any existing destination untouched.
+	dir, err := os.MkdirTemp(filepath.Dir(dst), ".belay-move-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+
+	staged := filepath.Join(dir, "entry")
+	if err := copyTree(src, staged); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, dst); err != nil {
+		// A rename replaces a file or a symlink but not a directory. The copy is
+		// complete by now, so clearing the destination loses nothing.
+		if rmErr := os.RemoveAll(dst); rmErr != nil {
 			return err
 		}
-	}
-	if err := copyTree(src, dst); err != nil {
-		return err
+		if err := os.Rename(staged, dst); err != nil {
+			return err
+		}
 	}
 	return os.RemoveAll(src)
 }

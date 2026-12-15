@@ -5,6 +5,7 @@ package apply
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -169,5 +170,41 @@ func TestMoveSymlinkOntoExistingAcrossFilesystems(t *testing.T) {
 	}
 	if _, err := os.Lstat(src); !os.IsNotExist(err) {
 		t.Fatalf("source survived the move: %v", err)
+	}
+}
+
+// A copy that fails part way must leave both the source and the existing
+// destination in place, with no staging directory behind.
+func TestMoveKeepsDestinationWhenCopyFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission-based failure cannot be triggered as root")
+	}
+	crossVolume(t)
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "home", "tree"), filepath.Join(root, "repo", "tree")
+	write(t, filepath.Join(src, "a-ok"), "ok")
+	write(t, filepath.Join(src, "b-unreadable"), "secret")
+	if err := os.Chmod(filepath.Join(src, "b-unreadable"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dst, "existing"), "keep me")
+
+	if err := move(src, dst); err == nil {
+		t.Fatal("move succeeded, want the unreadable file to fail the copy")
+	}
+	if got := readFile(t, filepath.Join(dst, "existing")); got != "keep me" {
+		t.Fatalf("existing = %q, want the destination untouched after a failed copy", got)
+	}
+	if got := readFile(t, filepath.Join(src, "a-ok")); got != "ok" {
+		t.Fatalf("a-ok = %q, want the source untouched after a failed copy", got)
+	}
+	entries, err := os.ReadDir(filepath.Dir(dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".belay-move-") {
+			t.Fatalf("staging directory %q left behind", e.Name())
+		}
 	}
 }
