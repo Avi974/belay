@@ -3,6 +3,7 @@ package plan_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -253,6 +254,111 @@ func TestFolding(t *testing.T) {
 			}
 			p := build(t, repo, home, tt.cfg, opts...)
 			want(t, names(p, home), tt.want)
+		})
+	}
+}
+
+func TestAlternates(t *testing.T) {
+	goos := runtime.GOOS
+	host, _ := os.Hostname()
+	otherOS := "darwin"
+	if goos == "darwin" {
+		otherOS = "linux"
+	}
+	tests := []struct {
+		name  string
+		files []string
+		cfg   string
+		want  []string          // actions
+		links map[string]string // home-relative target -> repo-relative source
+	}{
+		{
+			name:  "host beats os and plain",
+			files: []string{"p/dot-conf", "p/dot-conf##os." + goos, "p/dot-conf##host." + host},
+			want:  []string{"create ~/.conf"},
+			links: map[string]string{".conf": "p/dot-conf##host." + host},
+		},
+		{
+			name:  "os beats plain",
+			files: []string{"p/dot-conf", "p/dot-conf##os." + goos},
+			want:  []string{"create ~/.conf"},
+			links: map[string]string{".conf": "p/dot-conf##os." + goos},
+		},
+		{
+			name:  "plain when nothing matches",
+			files: []string{"p/dot-conf", "p/dot-conf##os." + otherOS, "p/dot-conf##host.no-such-host"},
+			want:  []string{"create ~/.conf"},
+			links: map[string]string{".conf": "p/dot-conf"},
+		},
+		{
+			name:  "no match deploys nothing",
+			files: []string{"p/dot-conf##os.no-such-os"},
+		},
+		{
+			name:  "a directory alternate is selected whole",
+			files: []string{"p/dot-conf##os." + goos + "/x", "p/dot-conf##os." + otherOS + "/y"},
+			want:  []string{"create ~/.conf"},
+			links: map[string]string{".conf": "p/dot-conf##os." + goos},
+		},
+		{
+			// A whole-directory link would expose the ## names, so the
+			// directory stays real even when no variant wins.
+			name:  "a directory holding alternates is never linked whole",
+			files: []string{"p/dot-ssh/config##os.no-such-os", "p/dot-ssh/known_hosts"},
+			want:  []string{"create ~/.ssh", "create ~/.ssh/known_hosts"},
+			links: map[string]string{".ssh/known_hosts": "p/dot-ssh/known_hosts"},
+		},
+		{
+			name:  "alternates apply at depth",
+			files: []string{"p/dot-config/app/config##os." + goos, "p/dot-config/app/config##os.no-such-os"},
+			want:  []string{"create ~/.config", "create ~/.config/app", "create ~/.config/app/config"},
+			links: map[string]string{".config/app/config": "p/dot-config/app/config##os." + goos},
+		},
+		{
+			// Skip patterns see the deploy name, not the selector.
+			name:  "skip uses the deploy name",
+			files: []string{"p/dot-conf.bak##os." + goos},
+			cfg:   `skip = ["*.bak"]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, home := setup(t)
+			for _, f := range tt.files {
+				write(t, filepath.Join(repo, f), "x")
+			}
+			p := build(t, repo, home, tt.cfg)
+			want(t, names(p, home), tt.want)
+			run(t, p, repo)
+			for target, source := range tt.links {
+				got, wantPath := resolved(t, filepath.Join(home, target)), resolved(t, filepath.Join(repo, source))
+				if got != wantPath {
+					t.Fatalf("%s resolves to %s, want %s", target, got, wantPath)
+				}
+			}
+		})
+	}
+}
+
+func TestAlternateErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		file string
+		want string
+	}{
+		{"empty selector", "dot-a##", "want ##os.NAME"},
+		{"missing value", "dot-a##os", "want ##os.NAME"},
+		{"unknown kind", "dot-a##class.work", "unknown selector"},
+		{"two selectors", "dot-a##os.darwin##host.x", "more than one"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, home := setup(t)
+			write(t, filepath.Join(repo, "p", tt.file), "x")
+			_, err := buildPlan(repo, home, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want one containing %q", err, tt.want)
+			}
 		})
 	}
 }

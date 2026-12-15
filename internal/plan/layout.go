@@ -42,6 +42,7 @@ type node struct {
 	isDir  bool
 	pkgs   map[owner]bool
 	marker bool // a .belay-shared file sits in the source directory
+	alt    bool // the source directory holds ## alternates
 	config bool // contributed by a config link, not a package
 }
 
@@ -66,6 +67,8 @@ type layout struct {
 	links    map[string]linkEntry // every placement the full layout makes
 	config   []configLink
 	fs       *overlay // repo reads, with any pending move applied
+	goos     string   // the machine alternates and when conditions match
+	hostname string
 }
 
 type linkEntry struct {
@@ -155,6 +158,13 @@ func discover(fsys *overlay, repo string, groups map[string]manifest.Group) ([]P
 	return pkgs, nil
 }
 
+// machineHostname is the hostname alternates and when conditions match. An
+// unavailable hostname is empty and matches nothing.
+func machineHostname() string {
+	name, _ := os.Hostname()
+	return name
+}
+
 func hasDotEntry(fsys *overlay, dir string) (bool, error) {
 	entries, err := fsys.readDir(dir)
 	if err != nil {
@@ -175,6 +185,95 @@ func mapName(name string) string {
 		return "." + name[len("dot-"):]
 	}
 	return name
+}
+
+// altSuffix marks a machine-specific variant: dot-gitconfig##os.darwin.
+const altSuffix = "##"
+
+// alternate is one directory entry split into the name that deploys and an
+// optional machine selector.
+type alternate struct {
+	file  string // the name on disk, selector included
+	name  string // the name that deploys
+	kind  string // "", "os" or "host"
+	value string
+	match bool
+}
+
+// priority ranks a matching variant: host beats os beats the plain name.
+func (a alternate) priority() int {
+	switch a.kind {
+	case "host":
+		return 2
+	case "os":
+		return 1
+	}
+	return 0
+}
+
+// parseAlternate splits a name at the first ## into a deploy name and a
+// selector. A name without ## is plain and always deploys.
+func parseAlternate(name, goos, hostname string) (alternate, error) {
+	base, selector, ok := strings.Cut(name, altSuffix)
+	if !ok {
+		return alternate{file: name, name: name}, nil
+	}
+	if base == "" {
+		return alternate{}, fmt.Errorf("no file name before %q", altSuffix)
+	}
+	if strings.Contains(selector, altSuffix) {
+		return alternate{}, fmt.Errorf("more than one %q selector", altSuffix)
+	}
+	kind, value, ok := strings.Cut(selector, ".")
+	if !ok || value == "" {
+		return alternate{}, fmt.Errorf("want %sos.NAME or %shost.NAME, got %q", altSuffix, altSuffix, selector)
+	}
+	a := alternate{file: name, name: base, kind: kind, value: value}
+	switch kind {
+	case "os":
+		a.match = value == goos
+	case "host":
+		a.match = value == hostname
+	default:
+		return alternate{}, fmt.Errorf("unknown selector %q (want os or host)", kind)
+	}
+	return a, nil
+}
+
+// selectAlternates keeps at most one variant per deploy name: host beats os
+// beats the plain name, and a name whose variants all fail to match is dropped.
+// The second result reports whether any alternate was present, which keeps its
+// directory from being linked whole.
+func selectAlternates(alts []alternate) ([]alternate, bool, error) {
+	best := map[string]alternate{}
+	var order []string
+	any := false
+	for _, a := range alts {
+		if a.kind != "" {
+			any = true
+		}
+		cur, seen := best[a.name]
+		if !seen {
+			order = append(order, a.name)
+			best[a.name] = a
+			continue
+		}
+		switch {
+		case !a.match || cur.match && cur.priority() > a.priority():
+			// keep cur
+		case !cur.match || a.priority() > cur.priority():
+			best[a.name] = a
+		default:
+			return nil, false, fmt.Errorf("alternates %s and %s both match this machine", cur.file, a.file)
+		}
+	}
+	out := make([]alternate, 0, len(order))
+	for _, name := range order {
+		if a := best[name]; a.match || a.kind == "" {
+			out = append(out, a)
+		}
+	}
+	return out, any, nil
 }
 
 func junk(rel string, patterns []string) (bool, error) {
@@ -269,26 +368,63 @@ func (l *layout) walk(ri int, pkg, source, target string) error {
 		if _, err := l.fs.lstat(filepath.Join(source, ".belay-shared")); err == nil {
 			l.nodes[target].marker = true
 		}
-		entries, err := l.fs.readDir(source)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if skipped, err := junk(e.Name(), l.cfgs[ri].Skip); err != nil {
-				return err
-			} else if skipped {
-				continue
-			}
-			if err := l.walk(ri, pkg, filepath.Join(source, e.Name()), filepath.Join(target, mapName(e.Name()))); err != nil {
-				return err
-			}
-		}
-		return nil
+		return l.walkChildren(ri, pkg, source, target, nil)
 	}
 	if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 		return fmt.Errorf("%s: unsupported file type", source)
 	}
 	return l.register(target, source, false, o)
+}
+
+// walkChildren deploys the entries of one source directory into target,
+// resolving ## alternates to one variant per deploy name. filter, when set,
+// keeps only the raw names it accepts.
+func (l *layout) walkChildren(ri int, pkg, source, target string, filter func(string) bool) error {
+	alts, err := l.readAlternates(ri, source, filter)
+	if err != nil {
+		return err
+	}
+	selected, alternates, err := selectAlternates(alts)
+	if err != nil {
+		return fmt.Errorf("%s: %w", source, err)
+	}
+	if alternates {
+		if n, ok := l.nodes[target]; ok {
+			n.alt = true
+		}
+	}
+	for _, a := range selected {
+		if err := l.walk(ri, pkg, filepath.Join(source, a.file), filepath.Join(target, mapName(a.name))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readAlternates parses and junk-filters one directory's entries. filter, when
+// set, keeps only the raw names it accepts.
+func (l *layout) readAlternates(ri int, source string, filter func(string) bool) ([]alternate, error) {
+	entries, err := l.fs.readDir(source)
+	if err != nil {
+		return nil, err
+	}
+	alts := make([]alternate, 0, len(entries))
+	for _, e := range entries {
+		if filter != nil && !filter(e.Name()) {
+			continue
+		}
+		a, err := parseAlternate(e.Name(), l.goos, l.hostname)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(source, e.Name()), err)
+		}
+		if skipped, err := junk(a.name, l.cfgs[ri].Skip); err != nil {
+			return nil, err
+		} else if skipped {
+			continue
+		}
+		alts = append(alts, a)
+	}
+	return alts, nil
 }
 
 // resolveConfigLinks expands one repo's config link tables into absolute
@@ -358,6 +494,8 @@ func buildLayout(repos []RepoSpec, home string, fsys *overlay) (*layout, error) 
 		nodes:    map[string]*node{},
 		children: map[string][]string{},
 		real:     map[string]bool{home: true},
+		goos:     runtime.GOOS,
+		hostname: machineHostname(),
 	}
 	for ri, rs := range repos {
 		cfg := rs.Config
@@ -380,17 +518,10 @@ func buildLayout(repos []RepoSpec, home string, fsys *overlay) (*layout, error) 
 		}
 		l.pkgs = append(l.pkgs, pkgs...)
 		for _, pkg := range pkgs {
-			entries, err := fsys.readDir(pkg.Dir)
-			if err != nil {
+			if err := l.walkChildren(ri, pkg.Name, pkg.Dir, home, func(name string) bool {
+				return strings.HasPrefix(name, "dot-")
+			}); err != nil {
 				return nil, err
-			}
-			for _, e := range entries {
-				if !strings.HasPrefix(e.Name(), "dot-") {
-					continue
-				}
-				if err := l.walk(ri, pkg.Name, filepath.Join(pkg.Dir, e.Name()), filepath.Join(home, mapName(e.Name()))); err != nil {
-					return nil, err
-				}
 			}
 		}
 		config, err := l.resolveConfigLinks(ri, cfg)
@@ -485,6 +616,13 @@ func (l *layout) decideReal() error {
 					return fmt.Errorf("%s: shared entry %q matches no package or planned directory", l.configLabel(ri), entry)
 				}
 			}
+		}
+	}
+	// Rule 3c: a directory holding ## alternates is always real: a whole-
+	// directory link would expose the variant names that did not win.
+	for target, n := range l.nodes {
+		if n.isDir && n.alt {
+			l.real[target] = true
 		}
 	}
 	// dot- renaming at depth: a whole-directory link would expose the dot-
@@ -609,14 +747,12 @@ func (l *layout) selectGroup(ri int, group string, selected map[owner]bool) {
 // selectAutomaticGroups augments only repos using their default selection.
 // The caller skips this step when the CLI provided positional names.
 func (l *layout) selectAutomaticGroups(specs []RepoSpec, selected map[owner]bool) {
-	// An unavailable hostname is empty and cannot match a hostname condition.
-	hostname, _ := os.Hostname()
 	for ri, spec := range specs {
 		if len(spec.Packages) > 0 {
 			continue
 		}
 		for name, group := range l.cfgs[ri].Optional {
-			if group.When.Matches(runtime.GOOS, hostname) {
+			if group.When.Matches(l.goos, l.hostname) {
 				l.selectGroup(ri, name, selected)
 			}
 		}

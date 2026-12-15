@@ -29,6 +29,8 @@ example/
 
 `demo/dot-config/demo/init.conf` becomes `~/.config/demo/init.conf`, and `demo/dot-bashrc` becomes `~/.bashrc`. Naming applies at every depth: any `dot-foo` component becomes `.foo`.
 
+A `##` selector picks one variant per machine, and the selector is stripped before the name deploys: `dot-gitconfig##os.darwin` is `~/.gitconfig` on macOS, `dot-gitconfig##host.box` is `~/.gitconfig` where the hostname is `box`, and a plain `dot-gitconfig` is the fallback. Host beats OS beats the plain name; a name whose variants all fail to match deploys nothing. `os.NAME` matches `runtime.GOOS` (`darwin`, `linux`, ...) and `host.NAME` matches `os.Hostname()` exactly, so both are case-sensitive. Any other selector is an error, and a name with no selector is unaffected.
+
 Optional groups hold packages one level down inside a group directory declared in the config (`[optional.NAME]`, directory `NAME` by default). Their packages behave exactly like the others and count when deciding which directories are shared, but they only deploy when selected explicitly or when a `when` condition adds them to the default selection.
 
 Package names cannot be `links` or start with `optional.`; those names are reserved for config links. An optional group cannot be named `all`, which selects every group in `--with all`.
@@ -42,7 +44,8 @@ The layout is decided from the repo, across all packages (default and optional g
 - it is marked shared: a `.belay-shared` file in the source directory, a `shared` config entry naming the package (every directory in it becomes real, like `stow --no-folding`), or a `shared` entry naming a `~/path` target directory;
 - it is an ancestor of a real directory;
 - it is an ancestor of an explicit config link target (see below);
-- a descendant needs `dot-` renaming (a whole-directory link would expose the `dot-` name).
+- a descendant needs `dot-` renaming (a whole-directory link would expose the `dot-` name);
+- it holds a `##` alternate, even one that did not match (a whole-directory link would expose the variant names).
 
 Every other directory is linked whole at its highest non-real level, and files whose parent is real are linked individually. Because unselected packages count too, `belay nvim` and `belay -w work` always produce the same layout.
 

@@ -22,6 +22,9 @@ them, and `cmd/belay` is the CLI.
 - Folding is computed across every package of every repo in the run, selected
   or not, so a subset run (`belay nvim`) produces the same layout as a full run
   of the same repo set. Different repo sets can fold differently.
+- A `##` alternate selects by machine (host > os > plain), never by package
+  selection, so folding stays deterministic. A directory holding any alternate
+  is always real, even when no variant matches.
 - A target has one owner. Duplicate targets are errors that name both owners.
 - Pruning only removes our links that the full plan would not place, so a
   single-repo run never prunes another repo's links.
